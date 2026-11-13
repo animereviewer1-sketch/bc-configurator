@@ -1091,6 +1091,7 @@ function _varAdd(num){
 }
 function _varDelete(num,name){
   const k=String(num);
+  if(!confirm('Variable „'+name+'“ von Spieler '+k+' endgültig löschen? Sie wird auch in den laufenden Bots geleert.')) return;
   if(typeof _botVars!=='undefined' && _botVars[k]){ delete _botVars[k][name]; if(typeof _saveBotVars==='function') _saveBotVars(); }
   _varPushToBots(num,name,'');
   renderVariablenTab();

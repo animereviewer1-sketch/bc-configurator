@@ -109,7 +109,7 @@ let _spchSpitze = 0, _spchLetzterSchreib = 0, _spchGeschrieben = 0, _spchTimer =
 let _spchAbstuerze = _speicherJson(SPEICHER_ABSTUERZE_KEY, []);
 
 // Beim Start: War eine frühere Sitzung dieses Fensters (oder ein anderes Fenster, das sich nicht mehr meldet) NICHT sauber beendet, ist der Tab vermutlich
-// abgestürzt ("Aw, Snap" / Out of Memory). Der höchste gemerkte Stand wird als Absturzstand vermerkt und senkt die Warnschwellen.
+// abgestürzt ("Aw, Snap" / Out of Memory). Der höchste gemerkte Stand wird als Absturzstand vermerkt (Einstellungen → Speicher).
 function speicherAbstuerzeErkennen(jetzt) {
   const sitz = _speicherJson(SPEICHER_SITZUNG_KEY, {});
   let neu = 0;

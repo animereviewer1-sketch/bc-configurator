@@ -27,22 +27,49 @@ const _INV_STD = {
 };
 let _inventar = { settings: Object.assign({}, _INV_STD), spieler: {}, ausleihe: [] };
 
+// Ladesperre (Muster _lscgLoaded in items.js): vor dem Laden wird ein Speichern nur vorgemerkt, nach einem
+// Lesefehler bleibt es gesperrt – sonst ueberschreiben die Vorgaben den gespeicherten Bestand.
+let _itemDefsGeladen = false, _itemDefsLadeFehler = false, _itemDefsSaveOffen = false;
+let _inventarGeladen = false, _inventarLadeFehler = false, _inventarSaveOffen = false;
 (async () => {
+  const _lies = typeof idbGetStreng === 'function' ? idbGetStreng : idbGet;
   try {
-    const d = await idbGet(ITEMDEF_KEY);
+    const d = await _lies(ITEMDEF_KEY);
     // Vorgaben UNTER die vorhandenen Daten mischen, nie darueber.
-    if (d && typeof d === 'object') _itemDefs = Object.assign({ items: [] }, d);
-    if (!Array.isArray(_itemDefs.items)) _itemDefs.items = [];
-  } catch (e) { console.warn('[Items] IDB:', e); }
-  try {
-    const d = await idbGet(INVENTAR_KEY);
     if (d && typeof d === 'object') {
+      const vorher = _itemDefs;   // waehrend des Ladens angelegte Gegenstaende behalten
+      _itemDefs = Object.assign({ items: [] }, d);
+      if (!Array.isArray(_itemDefs.items)) _itemDefs.items = [];
+      for (const i of (vorher.items || [])) if (i && !_itemDefs.items.some(x => x.id === i.id)) _itemDefs.items.push(i);
+    }
+    if (!Array.isArray(_itemDefs.items)) _itemDefs.items = [];
+    _itemDefsGeladen = true;
+    if (_itemDefsSaveOffen) { _itemDefsSaveOffen = false; _saveItemDefs(); }
+  } catch (e) {
+    _itemDefsLadeFehler = true;
+    console.warn('[Items] IDB:', e);
+    if (typeof showStatus === 'function') showStatus('❌ Item-Katalog konnte nicht geladen werden – Speichern gesperrt, bitte Tool neu laden', 'error');
+  }
+  try {
+    const d = await _lies(INVENTAR_KEY);
+    if (d && typeof d === 'object') {
+      const vorher = _inventar;   // waehrend des Ladens hereingekommene Eintraege behalten
       _inventar = Object.assign({ spieler: {}, ausleihe: [] }, d);
       _inventar.settings = Object.assign({}, _INV_STD, d.settings || {});
+      if (!_inventar.spieler || typeof _inventar.spieler !== 'object') _inventar.spieler = {};
+      if (!Array.isArray(_inventar.ausleihe)) _inventar.ausleihe = [];
+      for (const [id, e] of Object.entries(vorher.spieler || {})) if (!_inventar.spieler[id]) _inventar.spieler[id] = e;
+      if (Array.isArray(vorher.ausleihe) && vorher.ausleihe.length) _inventar.ausleihe = _inventar.ausleihe.concat(vorher.ausleihe);
     }
     if (!_inventar.spieler || typeof _inventar.spieler !== 'object') _inventar.spieler = {};
     if (!Array.isArray(_inventar.ausleihe)) _inventar.ausleihe = [];
-  } catch (e) { console.warn('[Inventar] IDB:', e); }
+    _inventarGeladen = true;
+    if (_inventarSaveOffen) { _inventarSaveOffen = false; _saveInventar(); }
+  } catch (e) {
+    _inventarLadeFehler = true;
+    console.warn('[Inventar] IDB:', e);
+    if (typeof showStatus === 'function') showStatus('❌ Inventar konnte nicht geladen werden – Speichern gesperrt, bitte Tool neu laden', 'error');
+  }
   renderItemDefsTab();
   renderInventarTab();
   // Der Shop laedt parallel; die Umstellung braucht seine Daten. Sie ist
@@ -50,8 +77,22 @@ let _inventar = { settings: Object.assign({}, _INV_STD), spieler: {}, ausleihe: 
   setTimeout(_itemDefsMigriereShop, 1500);
 })();
 
-function _saveItemDefs() { idbSet(ITEMDEF_KEY, _itemDefs); if (typeof _autoSync === 'function') _autoSync(); }
-function _saveInventar() { idbSet(INVENTAR_KEY, _inventar); if (typeof _autoSync === 'function') _autoSync(); }
+function _saveItemDefs() {
+  if (!_itemDefsGeladen) {
+    _itemDefsSaveOffen = true;
+    if (_itemDefsLadeFehler && typeof showStatus === 'function') showStatus('❌ Item-Katalog NICHT gespeichert – Laden war fehlgeschlagen, bitte Tool neu laden', 'error');
+    return;
+  }
+  idbSet(ITEMDEF_KEY, _itemDefs); if (typeof _autoSync === 'function') _autoSync();
+}
+function _saveInventar() {
+  if (!_inventarGeladen) {
+    _inventarSaveOffen = true;
+    if (_inventarLadeFehler && typeof showStatus === 'function') showStatus('❌ Inventar NICHT gespeichert – Laden war fehlgeschlagen, bitte Tool neu laden', 'error');
+    return;
+  }
+  idbSet(INVENTAR_KEY, _inventar); if (typeof _autoSync === 'function') _autoSync();
+}
 function _itemDefById(id) { return (_itemDefs.items || []).find(i => i.id === id) || null; }
 function _itemDefAktive()  { return (_itemDefs.items || []).filter(i => i.aktiv !== false); }
 

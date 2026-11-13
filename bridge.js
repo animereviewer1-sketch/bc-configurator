@@ -7,8 +7,8 @@
 // Lädt NACH persistence.js und VOR items.js (docs/LOAD-ORDER.md).
 // Einzige Vertrauensgrenze des Tools: Origin-/Source-Prüfung (Phase 3) liegt
 // hier. Registrieren können nur Skripte dieser Seite (same-origin, klassischer
-// Script-Scope) — T-4-03. Ein werfender Handler bricht wie bisher den
-// Listener ab (kein try/catch, verbatim-Semantik).
+// Script-Scope) — T-4-03. Ein werfender Handler wird in _bridgeDispatch
+// abgefangen und protokolliert; die übrigen Handler desselben Typs laufen weiter.
 // Zur Laufzeit erwartete items.js-Globals: showStatus, stopRoomScan,
 // _execLogAppend (geguardet), _botRueckschreibStart (geguardet).
 const APP = 'BCKonfigurator';

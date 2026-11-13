@@ -376,6 +376,8 @@ function renderLogTab() {
 }
 
 function logDeleteEntry(idx) {
+  if (!window._BCBotLog[idx]) return;
+  if (!confirm('Diesen Log-Eintrag endgültig löschen?')) return;
   window._BCBotLog.splice(idx, 1);
   _saveLogsToStorage();
   renderLogTab();
@@ -384,7 +386,10 @@ function logDeleteEntry(idx) {
 }
 
 function logClearFiltered() {
-  const entries = _logEntries();
+  // FIX: Kopie – ohne Filter ist _logEntries() das Log selbst; beim Herausschneiden während des Durchlaufs wurde jeder zweite Eintrag übersprungen
+  const entries = _logEntries().slice();
+  if (!entries.length) return;
+  if (!confirm('Die ' + entries.length + ' sichtbaren Log-Einträge endgültig löschen?')) return;
   entries.forEach(e => {
     const i = window._BCBotLog.indexOf(e);
     if (i >= 0) window._BCBotLog.splice(i, 1);
@@ -394,7 +399,10 @@ function logClearFiltered() {
 }
 
 function logClearAll() {
+  if (!confirm('Alle ' + window._BCBotLog.length + ' Log-Einträge endgültig löschen?\n\nDabei wird auch der Zustand aller laufenden Bots im Spiel zurückgesetzt.')) return;
   window._BCBotLog.length = 0;
+  // FIX: das Leeren wurde nie gespeichert – nach dem Neuladen waren die Logs wieder da
+  _saveLogsToStorage();
   // Auch Bot-States in BC zurücksetzen (alle laufenden Bots)
   _bots.forEach(b=>{
     const safeId = b.id.replace(/\W/g,'_');

@@ -6,16 +6,28 @@ let _rankData = {
 };
 
 // Async load from IndexedDB on startup
+// Ladesperre (Muster _lscgLoaded in items.js): vor dem Laden wird ein Speichern nur vorgemerkt, nach einem
+// Lesefehler bleibt es gesperrt – sonst ueberschreiben die Vorgaben den gespeicherten Bestand.
+let _rankGeladen = false, _rankLadeFehler = false, _rankSaveOffen = false;
 (async () => {
   try {
-    const saved = await idbGet(RANK_KEY);
+    const saved = await (typeof idbGetStreng === 'function' ? idbGetStreng : idbGet)(RANK_KEY);
     if (saved) {
       const std = { queryCmd: '!rang', queryCmdTyp: 'whisper', queryCmdText: '{name} hat Rang: {rang_icon} {rang}' };
+      const vorher = _rankData;   // Aenderungen, die waehrend des Ladens hereinkamen (z. B. Bot-Meldung)
       _rankData = Object.assign({ settings: std, defs: [], players: {} }, saved);
       _rankData.settings = Object.assign({}, std, _rankData.settings || {});
+      if (!Array.isArray(_rankData.defs)) _rankData.defs = [];
+      if (!_rankData.players || typeof _rankData.players !== 'object') _rankData.players = {};
+      for (const d of (vorher.defs || [])) if (d && !_rankData.defs.some(x => x.id === d.id)) _rankData.defs.push(d);
+      Object.assign(_rankData.players, vorher.players || {});
     }
+    _rankGeladen = true;
+    if (_rankSaveOffen) { _rankSaveOffen = false; _saveRank(); }
   } catch (err) {
+    _rankLadeFehler = true;
     console.warn('[Rank] IDB load error:', err);
+    if (typeof showStatus === 'function') showStatus('❌ Ränge konnten nicht geladen werden – Speichern gesperrt, bitte Tool neu laden', 'error');
   }
   renderRankTab();
   // Update tab badge
@@ -26,7 +38,14 @@ let _rankData = {
   }
 })();
 
-function _saveRank() { idbSet(RANK_KEY, _rankData); if(typeof _autoSync==='function')_autoSync(); }
+function _saveRank() {
+  if (!_rankGeladen) {
+    _rankSaveOffen = true;
+    if (_rankLadeFehler && typeof showStatus === 'function') showStatus('❌ Ränge NICHT gespeichert – Laden war fehlgeschlagen, bitte Tool neu laden', 'error');
+    return;
+  }
+  idbSet(RANK_KEY, _rankData); if(typeof _autoSync==='function')_autoSync();
+}
 function _rankById(id) { return _rankData.defs.find(r=>r.id===id)??null; }
 function _rankSorted() { return [..._rankData.defs].sort((a,b)=>a.level-b.level); }
 
@@ -244,9 +263,11 @@ function _rankApply(memberNum, name, rankId, source) {
   if(btn){ const total=Object.values(_rankData.players).filter(x=>x.rankId).length; btn.textContent='\uD83C\uDFC6 Rang ('+total+')'; }
 }
 
-function rankSetCmd(v)     { _rankData.settings.queryCmd=v.trim(); _saveRank(); }
+// PERF: Textfelder gesammelt speichern statt bei jedem Tastendruck (siehe _saveShopBald in shop.js)
+function _saveRankBald() { if (typeof _sammelSpeicher !== 'undefined') _sammelSpeicher.plane('rang', _saveRank); else _saveRank(); }
+function rankSetCmd(v)     { _rankData.settings.queryCmd=v.trim(); _saveRankBald(); }
 function rankSetCmdTyp(v)  { _rankData.settings.queryCmdTyp=v; _saveRank(); }
-function rankSetCmdText(v) { _rankData.settings.queryCmdText=v; _saveRank(); }
+function rankSetCmdText(v) { _rankData.settings.queryCmdText=v; _saveRankBald(); }
 
 function rankResetAllPlayers() {
   if(!confirm('Alle Spieler-Raenge zuruecksetzen?')) return;

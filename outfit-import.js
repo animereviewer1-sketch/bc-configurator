@@ -159,6 +159,9 @@ function _oiDuplicateInfo() {
 
 function oiRemoveDuplicates() {
   const before = OI_LIST.length;
+  const doppelt = before - new Set(OI_LIST.map(item => item.code.trim())).size;
+  if (!doppelt) { showStatus('ℹ️ Keine Duplikate vorhanden', 'info'); return; }
+  if (!confirm(doppelt + ' doppelte(s) Outfit(s) endgültig löschen?\n\nVon jedem Code bleibt nur der erste Eintrag – die Namen der übrigen gehen verloren.')) return;
   const seen = new Set();
   OI_LIST = OI_LIST.filter(item => {
     const key = item.code.trim();
@@ -639,6 +642,9 @@ function oiEditLabel(idx) {
 }
 
 function oiDelete(idx) {
+  const item = OI_LIST[idx];
+  if (!item) return;
+  if (!confirm('Outfit „' + (item.label || ('#' + (idx + 1))) + '“ endgültig aus der Import-Liste löschen?')) return;
   OI_LIST.splice(idx, 1);
   _oiSave();
   renderOutfitImportTab();

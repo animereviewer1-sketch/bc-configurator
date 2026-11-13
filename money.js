@@ -8,9 +8,12 @@ let _money = {
 };
 
 // Async load from IndexedDB on startup
+// Ladesperre (Muster _lscgLoaded in items.js): vor dem Laden wird ein Speichern nur vorgemerkt, nach einem
+// Lesefehler bleibt es gesperrt – sonst ueberschreiben die Vorgaben den gespeicherten Bestand.
+let _moneyGeladen = false, _moneyLadeFehler = false, _moneySaveOffen = false;
 (async () => {
   try {
-    const saved = await idbGet(MONEY_KEY);
+    const saved = await (typeof idbGetStreng === 'function' ? idbGetStreng : idbGet)(MONEY_KEY);
     if (saved) {
       const pending = Object.assign({}, _money.balances);
       const std = { name: 'Gold', queryCmd: '!gold', queryTyp: 'whisper' };
@@ -20,8 +23,12 @@ let _money = {
         if (!_money.balances[id]) _money.balances[id] = e;
       }
     }
+    _moneyGeladen = true;
+    if (_moneySaveOffen) { _moneySaveOffen = false; _saveMoney(); }
   } catch (err) {
+    _moneyLadeFehler = true;
     console.warn('[Money] IDB load error:', err);
+    if (typeof showStatus === 'function') showStatus('❌ Guthaben konnten nicht geladen werden – Speichern gesperrt, bitte Tool neu laden', 'error');
   }
   renderMoneyTab();
   // Update tab badge
@@ -30,6 +37,11 @@ let _money = {
 })();
 
 function _saveMoney() {
+  if (!_moneyGeladen) {
+    _moneySaveOffen = true;
+    if (_moneyLadeFehler && typeof showStatus === 'function') showStatus('❌ Guthaben NICHT gespeichert – Laden war fehlgeschlagen, bitte Tool neu laden', 'error');
+    return;
+  }
   idbSet(MONEY_KEY, _money); if(typeof _autoSync==='function')_autoSync();
 }
 
@@ -61,8 +73,10 @@ function renderMoneyTab() {
   document.getElementById('money-entries').innerHTML = html;
 }
 
-function moneySetName(v) { _money.settings.name = v.trim()||'Gold'; _saveMoney(); }
-function moneySetCmd(v)  { _money.settings.queryCmd = v.trim(); _saveMoney(); }
+// PERF: Textfelder gesammelt speichern statt bei jedem Tastendruck (siehe _saveShopBald in shop.js)
+function _saveMoneyBald() { if (typeof _sammelSpeicher !== 'undefined') _sammelSpeicher.plane('geld', _saveMoney); else _saveMoney(); }
+function moneySetName(v) { _money.settings.name = v.trim()||'Gold'; _saveMoneyBald(); }
+function moneySetCmd(v)  { _money.settings.queryCmd = v.trim(); _saveMoneyBald(); }
 function moneySetTyp(v)  { _money.settings.queryTyp = v; _saveMoney(); }
 
 function moneyAdj(id, sign) {
@@ -98,6 +112,9 @@ function moneyAddPlayer() {
 }
 
 function moneyRemovePlayer(id) {
+  const p = _money.balances[id];
+  if (!p) return;
+  if (!confirm('„' + (p.name || id) + '“ mit Guthaben ' + (p.balance ?? 0) + ' endgültig entfernen?')) return;
   delete _money.balances[id]; _saveMoney(); renderMoneyTab();
 }
 

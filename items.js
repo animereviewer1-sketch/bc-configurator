@@ -4189,8 +4189,11 @@ function profileDeleteItem(slot, iIdx) {
   if (!name) return;
   const p = PROFILES[name];
   if (!p?.items) return;
+  const _it = p.items[parseInt(iIdx)];
+  if (!_it) return;
+  if (!confirm('Item „' + (_it.Name || _it.name || _it.Asset || _it.asset || ('#' + iIdx)) + '“ endgültig aus dem Profil „' + name + '“ entfernen?')) return;
   p.items.splice(parseInt(iIdx), 1);
-    _saveProfiles();
+  _saveProfiles();
   renderProfileList();
 }
 
@@ -6591,6 +6594,7 @@ function curseAutoMarkOutfit() {
 
 function deleteCurseEntry(dbKey) {
   if (!CURSE_DB[dbKey]) return;
+  if (!confirm('Diesen Curse-Eintrag aus der Datenbank löschen?\n\n' + dbKey + '\n\n(Der Eintrag selbst kommt beim nächsten Scan wieder.)')) return;
   delete CURSE_DB[dbKey];
   _saveCurseDB();
   _updateCurseStats();
@@ -10062,9 +10066,7 @@ function _bildSammlungVonPfad(pfad) {
   const m = /^(?:(?:daten|geaendert)\.)?(lscgScreenshots|profileScreenshots|mbsWheelShots)$/.exec(pfad || '');
   return m ? m[1] : null;
 }
-function _bildMap(kind) {
-  return kind === 'lscg' ? LSCG_SCREENSHOTS : kind === 'profile' ? PROFILE_SCREENSHOTS : _mbsWheelShots;
-}
+// (_bildMap steht oben bei den Bild-Helfern – die zweite, gleichlautende Definition hier wurde entfernt)
 function _bildEinspieler() {
   const neu = { lscg: 0, profile: 0, wheel: 0 };
   let offen = 0;
@@ -11720,9 +11722,12 @@ function _osVcntText(mk) {
 }
 
 // ── Suche ────────────────────────────────────────────────────
+let _osSearchTimer = null;
 function osSearch(q) {
   _osSearchQuery = q.trim().toLowerCase();
-  renderOutfitScanTab();
+  // PERF: wie mbsWheelSearch – nicht bei jedem Tastendruck die ganze Liste neu zeichnen
+  clearTimeout(_osSearchTimer);
+  _osSearchTimer = setTimeout(renderOutfitScanTab, 200);
 }
 
 // ── Schlösser aus kopierten Outfits ──────────────────────────────────────────
@@ -12735,7 +12740,8 @@ function toggleOsChar(mk, hdrEl) {
   // LSCG-Bestand ZUERST laden (vor Screenshots/Slots, die bei grossem Bestand
   // Sekunden dauern) – das haelt das Fenster der Lade-Sperre kurz.
   try {
-    const saved = await idbGet(LSCG_IDB_KEY);
+    // FIX: streng lesen – idbGet verschluckt Lesefehler (liefert null), die Sperre im catch unten griff dadurch nie.
+    const saved = await (typeof idbGetStreng === 'function' ? idbGetStreng : idbGet)(LSCG_IDB_KEY);
     if (saved && typeof saved === 'object' && Object.keys(saved).length) {
       // Versionsweise zusammenfuehren. Ein  LSCG_DB = saved  haette Outfits
       // verworfen, die waehrend des Ladens vom Scanner hereinkamen.
@@ -15619,7 +15625,7 @@ function _renderPmodTags(name) {
   if (!row) return;
   const tags = profileGetTags(name);
   row.innerHTML = tags.length
-    ? tags.map(t => `<span class="profile-tag">${escHtml(t)} <span class="tag-del" onclick="profileRemoveTag(${JSON.stringify(name)},${JSON.stringify(t)})" title="Entfernen">✕</span></span>`).join('')
+    ? tags.map(t => `<span class="profile-tag">${escHtml(t)} <span class="tag-del" onclick="profileRemoveTag('${escJsAttr(name)}','${escJsAttr(t)}')" title="Entfernen">✕</span></span>`).join('')
     : '<span style="color:var(--text3);font-size:.75rem">Keine Tags</span>';
 }
 
@@ -15641,7 +15647,7 @@ function _renderProfileTagFilterRow() {
   const tags = _allUsedTags();
   if (!tags.length) { row.innerHTML = ''; return; }
   row.innerHTML = tags.map(t =>
-    `<span class="tag-filter-chip${_profileTagFilter === t ? ' on' : ''}" onclick="setProfileTagFilter(${JSON.stringify(t)})">#${escHtml(t)}</span>`
+    `<span class="tag-filter-chip${_profileTagFilter === t ? ' on' : ''}" onclick="setProfileTagFilter('${escJsAttr(t)}')">#${escHtml(t)}</span>`
   ).join('');
 }
 

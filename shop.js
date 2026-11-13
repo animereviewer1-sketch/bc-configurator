@@ -9,17 +9,29 @@ let _shop = {
 };
 
 // Async load from IndexedDB on startup
+// Ladesperre (Muster _lscgLoaded in items.js): vor dem Laden wird ein Speichern nur vorgemerkt, nach einem
+// Lesefehler bleibt es gesperrt – sonst ueberschreiben die Vorgaben den gespeicherten Bestand.
+let _shopGeladen = false, _shopLadeFehler = false, _shopSaveOffen = false;
 (async () => {
   try {
-    const saved = await idbGet(SHOP_KEY);
+    const saved = await (typeof idbGetStreng === 'function' ? idbGetStreng : idbGet)(SHOP_KEY);
     if (saved) {
       const std = { cmd: '!pay', listCmd: '!shop', confirmMsg: '', errorMsg: '', preisU: 0, preisNostrip: 0, announceNostripMsg: '' };
+      const vorher = _shop;   // Aenderungen, die waehrend des Ladens hereinkamen (z. B. Kauf ueber den Bot)
       _shop = Object.assign({ settings: std, items: [], log: [] }, saved);
       // Fehlende (spaeter ergaenzte) Einstellungen aus den Defaults auffuellen
       _shop.settings = Object.assign({}, std, _shop.settings || {});
+      if (!Array.isArray(_shop.items)) _shop.items = [];
+      if (!Array.isArray(_shop.log)) _shop.log = [];
+      for (const i of (vorher.items || [])) if (i && !_shop.items.some(x => x.id === i.id)) _shop.items.push(i);
+      if (Array.isArray(vorher.log) && vorher.log.length) _shop.log = _shop.log.concat(vorher.log);
     }
+    _shopGeladen = true;
+    if (_shopSaveOffen) { _shopSaveOffen = false; _saveShop(); }
   } catch (err) {
+    _shopLadeFehler = true;
     console.warn('[Shop] IDB load error:', err);
+    if (typeof showStatus === 'function') showStatus('❌ Shop konnte nicht geladen werden – Speichern gesperrt, bitte Tool neu laden', 'error');
   }
   renderShopTab();
   // Update tab badge
@@ -27,7 +39,14 @@ let _shop = {
   if (btn) btn.textContent = '🛒 Shop (' + _shop.items.filter(i => i.aktiv).length + ')';
 })();
 
-function _saveShop() { idbSet(SHOP_KEY, _shop); if(typeof _autoSync==='function')_autoSync(); }
+function _saveShop() {
+  if (!_shopGeladen) {
+    _shopSaveOffen = true;
+    if (_shopLadeFehler && typeof showStatus === 'function') showStatus('❌ Shop NICHT gespeichert – Laden war fehlgeschlagen, bitte Tool neu laden', 'error');
+    return;
+  }
+  idbSet(SHOP_KEY, _shop); if(typeof _autoSync==='function')_autoSync();
+}
 function _shopById(id) { return _shop.items.find(i=>i.id===id)??null; }
 
 // Editor aus dem Vollbild-Overlay in den Shop-Tab verschieben (Inline statt Popup)
@@ -134,15 +153,18 @@ function renderShopLog() {
   }).join('');
 }
 
-function shopSetCmd(v)             { _shop.settings.cmd = v.trim(); _saveShop(); }
-function shopSetListCmd(v)          { _shop.settings.listCmd = v.trim(); _saveShop(); }
-function shopSetAnnounceNostrip(v)  { _shop.settings.announceNostripMsg = v; _saveShop(); }
-function shopSetConfirm(v)    { _shop.settings.confirmMsg = v; _saveShop(); }
-function shopSetAnnounce(v)   { _shop.settings.announceMsg = v; _saveShop(); }
-function shopSetAnnounceAll(v){ _shop.settings.announceAllMsg = v; _saveShop(); }
-function shopSetError(v)      { _shop.settings.errorMsg = v; _saveShop(); }
-function shopSetPreisU(v)     { _shop.settings.preisU = parseInt(v)||0; _saveShop(); }
-function shopSetPreisNostrip(v){ _shop.settings.preisNostrip = parseInt(v)||0; _saveShop(); }
+// PERF: Textfelder speichern nicht bei jedem Tastendruck das ganze Objekt, sondern gesammelt (_sammelSpeicher in items.js
+// schreibt nach 700 ms Ruhe, spaetestens beim Verlassen der Seite). Ohne items.js wird wie bisher sofort gespeichert.
+function _saveShopBald() { if (typeof _sammelSpeicher !== 'undefined') _sammelSpeicher.plane('shop', _saveShop); else _saveShop(); }
+function shopSetCmd(v)             { _shop.settings.cmd = v.trim(); _saveShopBald(); }
+function shopSetListCmd(v)          { _shop.settings.listCmd = v.trim(); _saveShopBald(); }
+function shopSetAnnounceNostrip(v)  { _shop.settings.announceNostripMsg = v; _saveShopBald(); }
+function shopSetConfirm(v)    { _shop.settings.confirmMsg = v; _saveShopBald(); }
+function shopSetAnnounce(v)   { _shop.settings.announceMsg = v; _saveShopBald(); }
+function shopSetAnnounceAll(v){ _shop.settings.announceAllMsg = v; _saveShopBald(); }
+function shopSetError(v)      { _shop.settings.errorMsg = v; _saveShopBald(); }
+function shopSetPreisU(v)     { _shop.settings.preisU = parseInt(v)||0; _saveShopBald(); }
+function shopSetPreisNostrip(v){ _shop.settings.preisNostrip = parseInt(v)||0; _saveShopBald(); }
 
 // FIX: nostrip – Hinweis-Banner im Modal anzeigen
 function _shopNostripHint(){

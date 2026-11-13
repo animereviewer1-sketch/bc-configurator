@@ -66,16 +66,37 @@ function _idbOpen() {
   return _IDB_OPENING;
 }
 
+// Zentrale Lesefehler-Sperre (Kernwert): Schlug das Lesen eines Schluessels fehl, kennt das Tool dessen gespeicherten
+// Bestand nicht – der Arbeitsspeicher steht dann auf den Vorgaben. idbSet verweigert fuer solche Schluessel das Schreiben
+// (sichtbar gemeldet), bis ein spaeteres Lesen gelingt bzw. das Tool neu geladen wird. So kann keine der vielen Ladestellen
+// (Profile, Curse-DB, Bots, Favoriten, Tags …) den Bestand mit Vorgaben ueberschreiben, egal wie sie mit null umgeht.
+const _idbLeseFehler = new Set();
+
 async function idbGet(key) {
   try {
+    return await idbGetStreng(key);
+  } catch (err) { console.warn('[IDB] get:', err); return null; }
+}
+
+// Wie idbGet, aber ein Lesefehler WIRFT statt als null ("nichts gespeichert") durchzugehen. Fuer alle Stellen, die nach dem
+// Laden wieder speichern: nur so laesst sich "Datenbank gestoert" von "noch nie gespeichert" unterscheiden – sonst
+// ueberschreibt das naechste Speichern den Bestand mit den Vorgaben.
+async function idbGetStreng(key) {
+  try {
     const db = await _idbOpen();
-    return await new Promise((resolve, reject) => {
+    const wert = await new Promise((resolve, reject) => {
       const tx  = db.transaction(_IDB_STORE, 'readonly');
       const req = tx.objectStore(_IDB_STORE).get(key);
       req.onsuccess = e => resolve(e.target.result ?? null);
       req.onerror   = e => reject(e.target.error);
+      tx.onabort    = e => reject(tx.error || e.target.error);
     });
-  } catch (err) { console.warn('[IDB] get:', err); return null; }
+    _idbLeseFehler.delete(key);
+    return wert;
+  } catch (err) {
+    _idbLeseFehler.add(key);   // ab jetzt gesperrt fuer idbSet
+    throw err;
+  }
 }
 
 // Alle Schlüssel des Haupt-Speichers (kv) – ohne die Werte zu lesen (schnell, kaum Speicher)
@@ -149,13 +170,20 @@ function _idbSchreibfehler(label, err) {
   }
 }
 async function idbSet(key, value) {
+  if (_idbLeseFehler.has(key)) {
+    _idbSchreibfehler(key, new Error('Laden war fehlgeschlagen – der gespeicherte Bestand wird nicht überschrieben. Bitte Tool neu laden'));
+    return false;
+  }
   try {
     const db = await _idbOpen();
     await new Promise((resolve, reject) => {
       const tx  = db.transaction(_IDB_STORE, 'readwrite');
       const req = tx.objectStore(_IDB_STORE).put(value, key);
-      req.onsuccess = () => resolve();
+      // FIX: erst der Abschluss der Transaktion heisst "liegt auf der Platte". req.onsuccess kam frueher – brach die
+      // Transaktion danach ab (Speicher voll beim Commit, Tab geschlossen), galt der Wert faelschlich als gesichert.
+      tx.oncomplete = () => resolve();
       req.onerror   = e => reject(e.target.error);
+      tx.onerror    = e => reject(tx.error || e.target.error);
       tx.onabort    = e => reject(tx.error || e.target.error);
     });
     return true;
@@ -345,7 +373,10 @@ async function idbSnapshotGetAll() {
       req.onsuccess = () => resolve(req.result || []);
       req.onerror   = e => reject(e.target.error);
     });
-    return records.sort((a, b) => (a.ts ?? a.id) - (b.ts ?? b.id));
+    // FIX: id kann ein String sein (Zeitstempel + reqId-Suffix) – eine blosse Subtraktion ergab dann NaN und eine
+    // beliebige Reihenfolge. parseFloat liest den fuehrenden Zeitstempel; bei Gleichstand entscheidet die id als Text.
+    const zeit = r => { const n = typeof r.ts === 'number' ? r.ts : parseFloat(r.id); return Number.isFinite(n) ? n : 0; };
+    return records.sort((a, b) => (zeit(a) - zeit(b)) || String(a.id).localeCompare(String(b.id)));
   } catch (err) { console.warn('[IDB] snapshots getAll:', err); return []; }
 }
 
@@ -495,7 +526,9 @@ function _screenshotStoreReady() {
     try {
       const raw = localStorage.getItem(key);
       if (!raw) continue;
-      if ((await idbGet(key)) === null) {
+      // FIX: streng lesen – ein Lesefehler darf nicht wie "Schluessel leer" aussehen, sonst wuerde der alte
+      // localStorage-Stand ueber neuere Datenbank-Daten geschrieben. Bei Fehler: catch unten, localStorage bleibt.
+      if ((await idbGetStreng(key)) === null) {
         // Die Quelle erst loeschen, wenn die Kopie wirklich liegt – sonst
         // vernichtet ein fehlgeschlagener Schreibvorgang die Daten.
         if (!(await idbSet(key, JSON.parse(raw)))) {
@@ -521,7 +554,7 @@ function _debounce(fn, delay) {
 // Dual-Export für Vitest (CJS-Require); im Browser ist `module` undefined.
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    idbGet, idbSet, idbKvAlle, idbKvSchluessel, idbKvLoeschen, _idbOpen, _debounce,
+    idbGet, idbGetStreng, idbSet, idbKvAlle, idbKvSchluessel, idbKvLoeschen, _idbOpen, _debounce,
     idbScreenshotBatch, idbScreenshotPut, idbScreenshotDelete, idbScreenshotGetAll, idbScreenshotKeys, idbScreenshotKeysOf, idbScreenshotGetMany,
     idbSnapshotPut, idbSnapshotGetAll, idbSnapshotGet, idbSnapshotKeys, idbSnapshotDelete,
     _screenshotStoreReady, _migrateScreenshotsToStore,
