@@ -482,6 +482,10 @@ html[data-ui="nova"] {
   /* Lazy-Bild ohne src: kein kaputtes Bild-Symbol */
   & img[data-lk]:not([src]) { visibility: hidden; }
   & .profile-card, & .mbs-member, & .os-card { contain: layout paint; }
+  /* Platzhalter am Listenende (Portionen): ueber alle Grid-Spalten, dezent */
+  & .liste-mehr { grid-column: 1 / -1; text-align: center; font-size: .75rem; color: var(--text3); padding: 14px 12px; }
+  & .liste-mehr-alle { border: 1px solid var(--border); background: var(--bg3); color: var(--text2); border-radius: 8px; padding: 3px 10px; cursor: pointer; }
+  & .liste-mehr-alle:hover { color: var(--accent-text); }
 }
 
 /* ══════════════════════════════════════════════════════════

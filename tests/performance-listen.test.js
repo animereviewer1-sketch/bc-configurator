@@ -217,44 +217,43 @@ describe('Hintergrund-Füllen', () => {
     return { ...t, lauf, strips };
   }
 
-  it('LSCG: die noch leeren Spieler füllen sich im Hintergrund – ganz ohne Hinscrollen', () => {
+  // Der Hintergrund-Füller ist weg: er baute im Leerlauf ALLE ~17.000 Karten (~500.000 Knoten). Leere Streifen füllen sich
+  // nur noch, wenn ihr Block in die Nähe des Sichtbereichs kommt (siehe tests/os-liste-portionen.test.js).
+  it('LSCG: kein Füllen im Hintergrund – leere Streifen bleiben leer, bis man hinscrollt', () => {
     const t = lscgTab();
     t.ctx.renderOutfitScanTab();
-    expect(t.strips.every((s) => s.innerHTML === '')).toBe(true);        // direkt nach dem Zeichnen leer
-    expect(t.lauf.length).toBe(1);
-    while (t.lauf.length) t.lauf.shift()();                              // der Browser hat Luft
-    expect(t.strips.every((s) => s.innerHTML.includes('os-card'))).toBe(true);
-    expect(t.strips.every((s) => !s.hasAttribute('data-os-lazy'))).toBe(true);
+    expect(t.lauf.length).toBe(0);                                       // nichts im Leerlauf geplant
+    expect(t.strips.every((s) => s.innerHTML === '')).toBe(true);
+    expect(t.strips.every((s) => s.hasAttribute('data-os-lazy'))).toBe(true);
   });
 
-  it('LSCG: ein neues Zeichnen bricht das Füllen der alten Zeichnung ab', () => {
-    const t = lscgTab();
-    t.ctx.renderOutfitScanTab();
-    const alt = t.lauf.shift();
-    t.ctx.renderOutfitScanTab();
-    t.lauf.length = 0;
-    alt();                                                               // der alte Füller meldet sich spät
-    expect(t.strips.every((s) => s.innerHTML === '')).toBe(true);        // und tut nichts
-  });
-
-  it('Wheel: das Nachfüllen einer alten Zeichnung hängt sich nicht an die neue (früher: doppelte Einträge)', () => {
-    const lauf = [];
-    const t = boot({ requestIdleCallback: (fn) => { lauf.push(fn); return lauf.length; } });
+  // Die Wheel-Spieler entstehen portionsweise (_plStart, Beobachter am Listenende) statt im Leerlauf-Füller; ausführlich: wheel-liste-portionen.test.js
+  it('Wheel: die späte Meldung des Beobachters einer alten Zeichnung hängt sich nicht an die neue (früher: doppelte Einträge)', () => {
+    const beobachter = [];
+    class IO {
+      constructor(cb, opt) { this.cb = cb; this.rand = opt && opt.rootMargin; this.ziele = []; beobachter.push(this); }
+      observe(el) { this.ziele.push(el); } unobserve(el) { this.ziele = this.ziele.filter((e) => e !== el); } disconnect() { this.ziele = []; }
+      melden() { this.cb(this.ziele.map((target) => ({ isIntersecting: true, target }))); }
+    }
+    const listenEnde = () => beobachter.filter((b) => b.rand === '1500px 0px').at(-1);   // der Beobachter am Platzhalter (nicht der für Lazy-Bilder)
+    const t = boot({ IntersectionObserver: IO });
     t.ctx.__spieler = Array.from({ length: 80 }, (_, i) => ({ memberNumber: 100 + i, name: 'Spieler ' + i, ts: i, outfits: [{ name: 'O', items: [{ group: 'G', asset: 'A' + i }] }] }));
     evalIn(t.ctx, "_mbsWheelData = __spieler; _mbsWheelShots = {}; _mbsWheelFavs = new Set(); _mbsWheelOutfitFavs = new Set(); _mbsWheelFilter = 'all'; _mbsWheelSearch = ''; _activeTab = 'lscg-wheel';");
     const angehaengt = [];
+    const platzhalter = { classList: { contains: (k) => k === 'liste-mehr' }, querySelector: () => ({}), insertAdjacentHTML: (pos, html) => angehaengt.push(html), remove() {} };
     const body = makeElementStub();
-    body.insertAdjacentHTML = (pos, html) => angehaengt.push(html);
+    Object.defineProperty(body, 'lastElementChild', { get: () => platzhalter });
     t.els.wheelOutfitBody = body;
     t.ctx._renderMbsWheelTab();
-    const alt = lauf.shift();
+    const alt = listenEnde();
+    expect(alt.ziele.length).toBe(1);                                    // beobachtet den Platzhalter: der Rest steht noch aus
     t.ctx._renderMbsWheelTab();
-    lauf.length = 0;
-    alt();
-    expect(angehaengt).toEqual([]);                                      // der alte Rest wird verworfen
-    // die neue Zeichnung füllt ihren Rest dagegen auf
-    t.ctx._renderMbsWheelTab();
-    while (lauf.length) lauf.shift()();
+    expect(alt.ziele.length).toBe(0);                                    // die neue Zeichnung trennt den alten Beobachter …
+    alt.melden();
+    expect(angehaengt).toEqual([]);                                      // … und seine späte Meldung baut nichts
+    // die neue Zeichnung holt ihren Rest dagegen beim Scrollen nach
+    const neu = listenEnde();
+    for (let n = 0; neu.ziele.length && n < 100; n++) neu.melden();
     const gesamt = body.innerHTML.split('class="os-member-block').length - 1 + angehaengt.join('').split('class="os-member-block').length - 1;
     expect(gesamt).toBe(80);
   });

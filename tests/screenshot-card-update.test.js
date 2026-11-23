@@ -328,7 +328,7 @@ describe('Aufrufstellen nutzen die Einzel-Aktualisierung', () => {
   const SRC = fs.readFileSync(path.join(REPO_ROOT, 'items.js'), 'utf8');
 
   it('nach jedem Setzen/Entfernen eines Profil-Bildes steht _profilBildAktualisieren vor dem Komplett-Rendern', () => {
-    const treffer = SRC.match(/_saveProfileScreenshots\(\);\s*\n\s*if \(!_profilBildAktualisieren\(name\)\) renderProfileList\(\);/g) || [];
+    const treffer = SRC.match(/_saveProfileScreenshots\(\);\s*\n\s*if \((?:_activeTab === 'outfit' && )?!_profilBildAktualisieren\(name\)\) renderProfileList\(\);/g) || [];
     expect(treffer.length).toBe(3); // Einzel-Screenshot, Auto-Screenshot, Entfernen (das Hochladen eigener Dateien gibt es nicht mehr)
   });
 

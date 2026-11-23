@@ -39,6 +39,7 @@ beforeEach(() => {
   c = loadScript(['items.js'], { LZString, setTimeout: (fn) => { fn(); return 0; }, clearTimeout: () => {} });
   c.document.getElementById = (id) => (els[id] ||= makeElementStub());
   evalIn(c, `Object.keys(LSCG_DB).forEach(k => delete LSCG_DB[k]); Object.assign(LSCG_DB, ${JSON.stringify(DB)});`);
+  evalIn(c, "_activeTab = 'outfit-scan';");   // der Schloss-Filter läuft im offenen LSCG-Tab; im verlassenen wird nicht mehr gezeichnet
 });
 
 const html = () => els.outfitScanBody.innerHTML;

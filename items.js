@@ -21,13 +21,13 @@ _ladeMarke('items.js gestartet');
 
 // ── Gedrosselte Speicher-/Render-Aufrufe (nutzen _debounce aus persistence.js) ──
 const _debouncedSaveCurseDB      = _debounce(function() { _saveCurseDB(); }, 1200);
-const _debouncedRenderCurseTab   = _debounce(function() { renderCurseTab(); }, 220);
+const _debouncedRenderCurseTab   = _debounce(function() { if (_activeTab === 'curse') renderCurseTab(); }, 220);   // _activeTab: erst beim Feuern prüfen – der Tab kann inzwischen verlassen (und geleert) sein
 const _debouncedRenderOutfitList = _debounce(function() { renderOutfitList(); }, 160);
-const _debouncedRenderProfileList= _debounce(function() { renderProfileList(); }, 160);
+const _debouncedRenderProfileList= _debounce(function() { if (_activeTab === 'outfit') renderProfileList(); }, 160);
 // Beim Aufnehmen vieler Bilder wurde der ganze Tab pro Bild neu gezeichnet
 // (gemessen ~93 ms bei 400 Outfits). Einmal am Ende genuegt.
-const _debouncedRenderOutfitScanTab = _debounce(function() { renderOutfitScanTab(); }, 250);
-const _debouncedRenderMbsWheelTab   = _debounce(function() { _renderMbsWheelTab(); }, 250);
+const _debouncedRenderOutfitScanTab = _debounce(function() { if (_activeTab === 'outfit-scan') renderOutfitScanTab(); }, 250);
+const _debouncedRenderMbsWheelTab   = _debounce(function() { if (_activeTab === 'lscg-wheel') _renderMbsWheelTab(); }, 250);
 function _debouncedRenderGroups(val) {
   clearTimeout(_debouncedRenderGroups._t);
   _debouncedRenderGroups._t = setTimeout(() => renderGroups(val), 160);
@@ -2445,8 +2445,10 @@ function deleteProfile(name) {
 function _profilKarteAusListe(name) {
   const el = document.getElementById('profileListEl');
   if (!el || !Array.isArray(el._profileKeys) || !el._profileKeys.length) return false;
+  if (el._profilFrei) return true;   // Tab verlassen, DOM leer: beim Zurückkommen wird alles neu gezeichnet
   const slot = Object.keys(_profileNameMap).find(k => _profileNameMap[k] === name);
   const card = slot ? document.getElementById('prow_' + slot.slice(2)) : null;
+  // Keine Karte: nicht in der Liste ODER (portionsweise) noch nicht gezeichnet – dann überspringt _profilBlockHtml das gelöschte Profil später
   if (!card) return true;
   return _profilKarteEntfernen(el, card);
 }
@@ -2574,6 +2576,19 @@ function _profileShortName(name, owner) {
 
 // ── Profile Edit Mode State ───────────────────────────
 let _profileEditMode = null; // profileName currently in edit mode
+
+// Zugeklappte Besitzer-Blöcke (Ids, Standard = aufgeklappt). Der Zustand steht NICHT nur im DOM: die Liste wird portionsweise gezeichnet
+// und beim Verlassen des Tabs geleert – ein noch nicht gezeichneter oder wieder abgebauter Block muss trotzdem wissen, ob er zu war.
+const _profilZu = new Set();
+// Entwurf des Umbenennen-Felds, der beim Tab-Wechsel nicht verloren gehen soll: { name: Profilname der Karte im Bearbeiten-Modus, wert: getippter Text }
+let _profilNameEntwurf = null;
+function toggleProfileOwnerBlock(blockId) {
+  const zu = !_profilZu.has(blockId);   // war er offen (nicht im Set), ist er jetzt zu
+  if (zu) _profilZu.add(blockId); else _profilZu.delete(blockId);
+  const block = document.getElementById(blockId);
+  if (block) block.classList.toggle('open', !zu);
+}
+function _profilBlockId(owner) { return 'pb_' + owner.replace(/[^a-zA-Z0-9]/g, '_'); }
 
 // Eine Profil-Karte als HTML. Eigene Funktion, damit ein einzelnes neues Profil auch ohne Komplett-Rendern in die
 // Liste kommt (_profilKarteEinfuegen). dup = { dupSet, orgSet, groupMap } aus _profilDupInfo().
@@ -2731,18 +2746,127 @@ function _profilGefiltert() {
   return keys;
 }
 
+// ── Outfit & Profile: Liste portionsweise zeichnen ───────────────────────────────────────────────
+// Früher baute renderProfileList ALLE Besitzer-Blöcke (4.300 Karten à ~30 Knoten) als EIN HTML-String. Jetzt entstehen zuerst nur die ersten
+// (rund 150 Karten); den Rest holt beim Scrollen der Platzhalter am Listenende (siehe "Lange Listen portionsweise zeichnen", _plStart).
+// Unverändert über ALLE Profile: Filter, Suche, Sortierung, Gruppierung, _profileNameMap, el._profileKeys, Duplikat-Erkennung und der
+// Duplikat-Knopf – nur das GEZEICHNETE (DOM) ist begrenzt. Die Daten (PROFILES, Bilder, Favoriten, Tags) werden hier nie angefasst.
+//   el._profilGruppen   die Besitzer-Gruppen der letzten Zeichnung ({ owner, profiles:[{name,idx}], blockId }), auch die noch nicht gezeichneten
+//   el._profilFrei      true, solange der DOM geleert ist (Tab verlassen) – die Einzel-Updates haben dann nichts zu tun
+// Weil die Gruppierung zum Zeitpunkt des Zeichnens entsteht, ein Besitzer aber erst beim Scrollen gebaut wird, prüft _profilNochInListe beim
+// Bauen, ob das Profil noch dazugehört (gelöscht; Favorit/Bild geändert, solange der Filter danach fragt).
+
+// Gehört das Profil beim Bauen noch in die Liste? (Dieselben Bedingungen wie in _profilGefiltert, soweit sie sich per Einzel-Update ändern können.)
+function _profilNochInListe(name) {
+  if (!PROFILES[name]) return false;
+  if (_profileFilter === 'fav')      return PROFILE_FAVS.has(name);
+  if (_profileFilter === 'withshot') return _hatBild('profile', name);
+  if (_profileFilter === 'noshot')   return !_hatBild('profile', name);
+  return true;
+}
+
+// Ein Besitzer-Block samt Karten (und dem Bearbeiten-Panel der Karte im Bearbeiten-Modus). g = { owner, profiles:[{name,idx}], blockId };
+// ownerLabel(owner) liefert die Beschriftung im Kopf; dup = Ergebnis von _profilDupInfo(). Leer, wenn kein Profil des Besitzers mehr dazugehört.
+function _profilBlockHtml(g, ownerLabel, dup) {
+  const owner = g.owner, blockId = g.blockId;
+  const profiles = g.profiles.filter(p => _profilNochInListe(p.name));
+  if (!profiles.length) return '';
+  const wasOpen = !_profilZu.has(blockId);
+
+  // Build the edit panel for whichever card (if any) is in edit mode
+  let editPanel = '';
+  const editEntry = profiles.find(({ name }) => _profileEditMode === name);
+  if (editEntry) {
+    const { name, idx } = editEntry;
+    const p = PROFILES[name];
+    const slotKey = 'p_' + idx;
+    const nameInput = '<div class="profile-edit-name-row">'
+      + '<label style="font-size:.6875rem;color:var(--text3)">Profilname:</label>'
+      + '<input class="profile-edit-name-inp" id="pedit_name_' + idx + '" value="' + escHtml(_profilNameEntwurf && _profilNameEntwurf.name === name ? _profilNameEntwurf.wert : name) + '" maxlength="60">'
+      + '<button class="profile-gear-btn" data-slot="' + slotKey + '" onclick="profileRename(this.dataset.slot)" title="Umbenennen">💾 Speichern</button>'
+      + '</div>';
+    const itemRows = (p.items || []).map((item, iIdx) => {
+      const hasCfg = !!CACHE[item.group]?.[item.asset];
+      return '<div class="profile-item-row" id="pirow_' + idx + '_' + iIdx + '">'
+        + '<span class="profile-item-asset">' + escHtml(item.asset) + '</span>'
+        + '<span class="profile-item-group">' + escHtml(item.group) + '</span>'
+        + (item.lock ? '<span class="profile-item-badge lock">🔒 ' + escHtml(item.lock) + '</span>' : '')
+        + (item.craft?.Name ? '<span class="profile-item-badge craft">✏️ ' + escHtml(item.craft.Name) + '</span>' : '')
+        + '<button class="profile-gear-btn' + (!hasCfg ? ' nocache' : '') + '" data-slot="' + slotKey + '" data-iidx="' + iIdx + '" onclick="profileOpenInItemManager(this.dataset.slot,this.dataset.iidx)" title="' + (hasCfg ? 'Im Item Manager öffnen' : 'Zur Gruppe navigieren (nicht im Cache)') + '">⚙️</button>'
+        + '<button class="profile-row-del" data-slot="' + slotKey + '" data-iidx="' + iIdx + '" onclick="profileDeleteItem(this.dataset.slot,this.dataset.iidx)" title="Item entfernen" style="margin-left:4px">✕</button>'
+        + '</div>';
+    }).join('');
+    editPanel = '<div class="pc-edit-panel"><div class="profile-item-list">' + nameInput + itemRows + '</div></div>';
+  }
+
+  // Build card strip
+  const cards = profiles.map(({ name, idx }) => _profileCardHtml(name, idx, owner, blockId, dup)).join('');
+
+  const isAltOwner = PROFILE_ALT_OWNERS.has(owner) || /\(old\)/i.test(owner);
+  return '<div class="profile-owner-block' + (wasOpen ? ' open' : '') + '" id="' + blockId + '">'
+    + '<div class="profile-owner-hdr" onclick="toggleProfileOwnerBlock(\'' + blockId + '\')">'
+    + '<span class="profile-owner-name">' + ownerLabel(owner) + '</span>'
+    + '<button class="profile-alt-btn' + (isAltOwner ? ' active' : '') + '" onclick="event.stopPropagation();toggleProfileAltOwner(\'' + owner.replace(/\\/g,'\\\\').replace(/'/g,"\\'") + '\')" title="Als Alt/Veraltet markieren – Name bekommt (old) Markierung">' + (isAltOwner ? '🔴 (old)' : '🔘 (old)') + '</button>'
+    + '<span class="profile-owner-count">' + profiles.length + '</span>'
+    + '<span class="profile-owner-chevron">▶</span>'
+    + '</div>'
+    + '<div class="profile-owner-rows"><div class="profile-strip">' + cards + '</div>' + editPanel + '</div>'
+    + '</div>';
+}
+
+// Beobachter der Liste wegnehmen: den für "mehr laden" (Platzhalter) und den für Lazy-Bilder. Der Inhalt bleibt unberührt.
+function _profilBeobachterLoesen(el) {
+  _plAbbauen(el);
+  const io = _lazyImgIOs.get(el);
+  if (io) { try { io.disconnect(); } catch (e) {} _lazyImgIOs.delete(el); }
+}
+
+// Outfit & Profile: DOM beim Verlassen des Tabs freigeben (aufgerufen von switchTab). Die DATEN bleiben unberührt, ebenso el._profileKeys,
+// _profileNameMap, _profilZu (zugeklappte Besitzer) und _profileEditMode: beim Zurückkommen zeichnet renderProfileList alles wieder auf.
+// Verloren geht nur, was allein im DOM stand: ein offenes Bearbeiten-Panel wird mit der Liste neu gebaut (die Karte bleibt im Bearbeiten-Modus),
+// der Text im Umbenennen-Feld (#pedit_name_<n>) wird als Entwurf (_profilNameEntwurf) gemerkt und beim Neuzeichnen wieder eingesetzt.
+function _profilDomFreigeben() {
+  const el = document.getElementById('profileListEl');
+  if (!el) return;
+  try {
+    const inp = el.querySelector('.profile-edit-name-inp');
+    if (inp && _profileEditMode && inp.value !== _profileEditMode) _profilNameEntwurf = { name: _profileEditMode, wert: inp.value };
+  } catch (e) {}
+  _profilBeobachterLoesen(el);
+  el.innerHTML = '';
+  el._profilGruppen = null;
+  el._profilFrei = true;
+}
+
+// Steht das Profil in einem Besitzer-Block, der noch nicht gezeichnet wurde (portionsweise)? Dann gibt es keine Karte zum Anfassen.
+function _profilUngezeichnet(el, name) {
+  const gr = el && el._profilGruppen;
+  if (!Array.isArray(gr)) return false;
+  for (let i = _plGezeigt(el); i < gr.length; i++) if (gr[i].profiles.some(p => p.name === name)) return true;
+  return false;
+}
+
 function renderProfileList() {
   const el = document.getElementById('profileListEl');
   if (!el) return;
   let keys = _profilGefiltert();
   document.querySelectorAll('.profile-fc').forEach(chip => chip.classList.toggle('on', chip.dataset.filter === _profileFilter));
   if (!keys.length) {
+    _profilBeobachterLoesen(el);
     el.innerHTML = '<p style="color:var(--text3);font-size:.8125rem">Noch keine Profile gespeichert.</p>';
     el._profileKeys = [];
+    el._profilGruppen = null;
+    el._profilFrei = false;
     return;
   }
   keys = _profilSortieren(keys);
   el._profileKeys = keys;
+  // Wie weit die Liste schon gezeichnet war: bei unveränderter Ansicht (Filter/Tag/Sortierung/Suche) nicht wieder auf die erste Portion
+  // zurückfallen (z. B. nach dem Schließen des Bearbeiten-Modus tief in der Liste springt sonst die Scrollposition)
+  const ansicht = [_profileFilter, _profileTagFilter, _profileSort, document.getElementById('profileSearch')?.value || ''].join('\x00');
+  const vorher = (el._profilSig === ansicht && !el._profilFrei) ? _plGezeigt(el) : 0;
+  el._profilSig = ansicht;
+  el._profilFrei = false;
   const sortKnopf = document.getElementById('profileSortBtn');
   if (sortKnopf) sortKnopf.textContent = _profileSort === 'ts' ? '🕐 Zuletzt' : '🔤 Name';
 
@@ -2760,7 +2884,8 @@ function renderProfileList() {
 
   // Baue Name→ID-Map aus CURSE_DB für live #ID-Anzeige
   const _ownerIdMap = {};
-  for (const e of Object.values(CURSE_DB)) {
+  for (const k in CURSE_DB) {   // for…in statt Object.values: bei 167.000 Einträgen keine Array-Kopie je Zeichnen
+    const e = CURSE_DB[k];
     const n = e.Besitzer?.Name?.trim();
     const id = e.Besitzer?.Nummer ? String(e.Besitzer.Nummer) : null;
     if (n && id && !_ownerIdMap[n]) _ownerIdMap[n] = id;
@@ -2788,54 +2913,21 @@ function renderProfileList() {
   // Duplikate berechnen: ORG = Original (erstes), DUP = Kopien
   const _dupInfo = _profilDupInfo();
 
-  const html = Object.entries(byOwner).map(([owner, profiles]) => {
-    const blockId = 'pb_' + owner.replace(/[^a-zA-Z0-9]/g, '_');
-    const wasOpen = document.getElementById(blockId)?.classList.contains('open');
-    const stripNames = profiles.map(p => p.name); // for modal prev/next
-
-    // Build the edit panel for whichever card (if any) is in edit mode
-    let editPanel = '';
-    const editEntry = profiles.find(({ name }) => _profileEditMode === name);
-    if (editEntry) {
-      const { name, idx } = editEntry;
-      const p = PROFILES[name];
-      const slotKey = 'p_' + idx;
-      const nameInput = '<div class="profile-edit-name-row">'
-        + '<label style="font-size:.6875rem;color:var(--text3)">Profilname:</label>'
-        + '<input class="profile-edit-name-inp" id="pedit_name_' + idx + '" value="' + escHtml(name) + '" maxlength="60">'
-        + '<button class="profile-gear-btn" data-slot="' + slotKey + '" onclick="profileRename(this.dataset.slot)" title="Umbenennen">💾 Speichern</button>'
-        + '</div>';
-      const itemRows = (p.items || []).map((item, iIdx) => {
-        const hasCfg = !!CACHE[item.group]?.[item.asset];
-        return '<div class="profile-item-row" id="pirow_' + idx + '_' + iIdx + '">'
-          + '<span class="profile-item-asset">' + escHtml(item.asset) + '</span>'
-          + '<span class="profile-item-group">' + escHtml(item.group) + '</span>'
-          + (item.lock ? '<span class="profile-item-badge lock">🔒 ' + escHtml(item.lock) + '</span>' : '')
-          + (item.craft?.Name ? '<span class="profile-item-badge craft">✏️ ' + escHtml(item.craft.Name) + '</span>' : '')
-          + '<button class="profile-gear-btn' + (!hasCfg ? ' nocache' : '') + '" data-slot="' + slotKey + '" data-iidx="' + iIdx + '" onclick="profileOpenInItemManager(this.dataset.slot,this.dataset.iidx)" title="' + (hasCfg ? 'Im Item Manager öffnen' : 'Zur Gruppe navigieren (nicht im Cache)') + '">⚙️</button>'
-          + '<button class="profile-row-del" data-slot="' + slotKey + '" data-iidx="' + iIdx + '" onclick="profileDeleteItem(this.dataset.slot,this.dataset.iidx)" title="Item entfernen" style="margin-left:4px">✕</button>'
-          + '</div>';
-      }).join('');
-      editPanel = '<div class="pc-edit-panel"><div class="profile-item-list">' + nameInput + itemRows + '</div></div>';
-    }
-
-    // Build card strip
-    const cards = profiles.map(({ name, idx }) => _profileCardHtml(name, idx, owner, blockId, _dupInfo)).join('');
-
-    const isAltOwner = PROFILE_ALT_OWNERS.has(owner) || /\(old\)/i.test(owner);
-    return '<div class="profile-owner-block' + ((wasOpen !== false) ? ' open' : '') + '" id="' + blockId + '">'
-      + '<div class="profile-owner-hdr" onclick="document.getElementById(\'' + blockId + '\').classList.toggle(\'open\')">'
-      + '<span class="profile-owner-name">' + _ownerLabel(owner) + '</span>'
-      + '<button class="profile-alt-btn' + (isAltOwner ? ' active' : '') + '" onclick="event.stopPropagation();toggleProfileAltOwner(\'' + owner.replace(/\\/g,'\\\\').replace(/'/g,"\\'") + '\')" title="Als Alt/Veraltet markieren – Name bekommt (old) Markierung">' + (isAltOwner ? '🔴 (old)' : '🔘 (old)') + '</button>'
-      + '<span class="profile-owner-count">' + profiles.length + '</span>'
-      + '<span class="profile-owner-chevron">▶</span>'
-      + '</div>'
-      + '<div class="profile-owner-rows"><div class="profile-strip">' + cards + '</div>' + editPanel + '</div>'
-      + '</div>';
-  }).join('');
-
-  el.innerHTML = html;
-  _lazyImgBeobachten(el, true);
+  // Besitzer-Gruppen (Reihenfolge wie bisher: Object.entries(byOwner)). Gezeichnet werden zuerst nur die ersten (Gewicht = Kartenzahl, rund 150 Karten
+  // je Portion); der Besitzer mit der Karte im Bearbeiten-Modus und – bei unveränderter Ansicht – alles bisher Gezeichnete ist immer gleich dabei.
+  const gruppen = Object.entries(byOwner).map(([owner, profiles]) => ({ owner, profiles, blockId: _profilBlockId(owner) }));
+  el._profilGruppen = gruppen;
+  const editGruppe = _profileEditMode ? gruppen.findIndex(g => g.profiles.some(p => p.name === _profileEditMode)) : -1;
+  let erstesMal = true;   // beim ersten Zeichnen den alten Lazy-Bild-Beobachter ablösen (neu=true), danach nur neue Bilder dazunehmen
+  _plStart(el, {
+    anzahl: gruppen.length,
+    name: 'Besitzern',
+    budget: 150,
+    gewicht: i => Math.max(1, gruppen[i].profiles.length),
+    mindestens: Math.max(editGruppe + 1, vorher),
+    bauen: (von, bis) => gruppen.slice(von, bis).map(g => _profilBlockHtml(g, _ownerLabel, _dupInfo)).join(''),
+    nachher: c => { _lazyImgBeobachten(c, erstesMal); erstesMal = false; },
+  }, true);
 
   // Duplikat-Button ein-/ausblenden
   const dupBtn = document.getElementById('profileDupBtn');
@@ -2859,9 +2951,9 @@ function _profilKarteEinfuegen(el, name) {
   if ((document.getElementById('profileSearch')?.value || '').trim()) return false;
   if (typeof _profileTagFilter !== 'undefined' && _profileTagFilter) return false;
   const owner = _profileOwnerOf(name);
-  const blockId = 'pb_' + owner.replace(/[^a-zA-Z0-9]/g, '_');
+  const blockId = _profilBlockId(owner);
   const strip = document.getElementById(blockId)?.querySelector('.profile-strip');
-  if (!strip) return false;
+  if (!strip) return false;   // Besitzer-Block nicht im DOM (noch nicht gescrollt / neuer Besitzer): komplett neu zeichnen
   const idx = el._profileKeys.length;        // neue, freie Nummer: die Nummern der übrigen Karten bleiben gültig
   const html = _profileCardHtml(name, idx, owner, blockId, _profilDupInfo());
   const wrap = document.createElement('div');
@@ -2905,10 +2997,13 @@ function _profilKarteEntfernen(el, card) {
 function _profilFavAktualisieren(name) {
   const el = document.getElementById('profileListEl');
   if (!el || !Array.isArray(el._profileKeys) || !el._profileKeys.length) return false;
+  if (el._profilFrei) return true;   // Tab verlassen, DOM leer: beim Zurückkommen wird alles neu gezeichnet
   const slot = Object.keys(_profileNameMap).find(k => _profileNameMap[k] === name);
   const card = slot ? document.getElementById('prow_' + slot.slice(2)) : null;
   const isFav = PROFILE_FAVS.has(name);
-  if (!card) return _profileFilter !== 'fav'; // nicht sichtbar (Suche/Filter): nichts zu tun; im Favoriten-Filter müsste sie erscheinen
+  // Keine Karte: nicht sichtbar (Suche/Filter) oder (portionsweise) noch nicht gezeichnet – beim Zeichnen wird der Stern frisch gelesen.
+  // Im Favoriten-Filter müsste sie erscheinen bzw. verschwinden: dann komplett neu zeichnen.
+  if (!card) return _profileFilter !== 'fav';
   if (_profileFilter === 'fav' && !isFav) return _profilKarteEntfernen(el, card);
   const stern = card.querySelector('.pc-fav');
   if (stern) { stern.classList.toggle('on', isFav); stern.textContent = isFav ? '⭐' : '☆'; }
@@ -2926,6 +3021,7 @@ function _profilFavAktualisieren(name) {
 function _profilBildAktualisieren(name) {
   const el = document.getElementById('profileListEl');
   if (!el || !Array.isArray(el._profileKeys) || !el._profileKeys.length) return false;
+  if (el._profilFrei) return true;   // Tab verlassen, DOM leer (der Auto-Screenshot läuft weiter): beim Zurückkommen wird alles neu gezeichnet
   const hatBild = _hatBild('profile', name);
   const filterNachBild = _profileFilter === 'withshot' || _profileFilter === 'noshot';
   const sichtbar = _profileFilter === 'withshot' ? hatBild : _profileFilter === 'noshot' ? !hatBild : true;
@@ -2933,6 +3029,9 @@ function _profilBildAktualisieren(name) {
   const card = slot ? document.getElementById('prow_' + slot.slice(2)) : null;
   // Keine Karte: das Profil ist durch Suche/Filter ohnehin nicht zu sehen. Nur wenn das Bild es durch
   // den Bild-Filter ("mit Bild") jetzt erst sichtbar macht, fehlt die Karte – die wird einzeln eingesetzt.
+  // Steht das Profil in einem Besitzer, der erst beim Scrollen drankommt: dort wird das Bild (und der Filter mit/ohne Bild) beim Zeichnen
+  // frisch geprüft (_profilBlockHtml) – nichts zu tun, kein Neuzeichnen (der Auto-Screenshot geht nicht in Anzeige-Reihenfolge durch).
+  if (!card && _profilUngezeichnet(el, name)) return true;
   if (!card) return (sichtbar && filterNachBild) ? _profilKarteEinfuegen(el, name) : true;
   if (!sichtbar) {
     // z. B. Filter "ohne Bild": die Karte hat jetzt ein Bild und gehört nicht mehr in die Liste.
@@ -3630,7 +3729,7 @@ function _handleScreenshotData(data) {
     canvas.getContext('2d').drawImage(imgEl, 0, 0, w, h);
     PROFILE_SCREENSHOTS[name] = canvas.toDataURL('image/jpeg', 0.88);
     _saveProfileScreenshots();
-    if (!_profilBildAktualisieren(name)) renderProfileList();
+    if (_activeTab === 'outfit' && !_profilBildAktualisieren(name)) renderProfileList();   // nur im sichtbaren Tab zeichnen (die Aufnahme läuft auch im Hintergrund)
     showStatus('✅ Screenshot gespeichert für "' + name + '"', 'success');
     const mod = document.getElementById('profileModal');
     if (mod?.classList.contains('open') && _profileModalName === name) _renderProfileModal(name);
@@ -3813,7 +3912,7 @@ function _handleCanvasPreviewData(data) {
         oc.getContext('2d').drawImage(imgEl, 0, 0, w, h);
         PROFILE_SCREENSHOTS[name] = oc.toDataURL('image/jpeg', 0.88);
         _saveProfileScreenshots();
-        if (!_profilBildAktualisieren(name)) renderProfileList();
+        if (_activeTab === 'outfit' && !_profilBildAktualisieren(name)) renderProfileList();   // nur im sichtbaren Tab zeichnen (die Aufnahme läuft auch im Hintergrund)
         // Im Durchlauf zeigt die Fortschrittszeile den Stand; eine Meldung je Bild würde sie überschreiben
         if (unvoll) showStatus('⚠️ ' + wer + ': gespeichert, aber unvollständig (' + urteil.grund + ')', 'error');
         else if (!_slideshowRunning) showStatus('✅ Screenshot: "' + name + '"', 'success');
@@ -4162,6 +4261,7 @@ function profileToggleEdit(slot) {
   const name = _profileNameMap[slot];
   if (!name) return;
   _profileEditMode = _profileEditMode === name ? null : name;
+  _profilNameEntwurf = null;   // bewusst geöffnet/geschlossen: kein alter Entwurf
   renderProfileList();
 }
 
@@ -4660,7 +4760,7 @@ function profilItemUebernehmen() {
   _saveProfiles();
   _profilEditKontext = null;
   _profilEditLeisteZeigen();
-  renderProfileList();
+  if (_activeTab === 'outfit') renderProfileList();   // der Knopf sitzt im Item Manager: dort die Profil-Liste nicht im versteckten Tab aufbauen
   const mod = document.getElementById('profileModal');
   if (mod?.classList.contains('open') && _profileModalName === k.name) _renderProfileModal(k.name);
   showStatus('✅ „' + alt.asset + '" in „' + k.name + '" aktualisiert' + (_hatBild('profile', k.name) ? ' – Bild ggf. neu aufnehmen' : ''), 'success');
@@ -5548,7 +5648,7 @@ function _cfreqSaveCopy() {
   _cfreqApplyChanges(srcItems,_cfreqChanges,_cfreqItemChanges);
   const n=Object.keys(_cfreqChanges).length+Object.keys(_cfreqItemChanges).length;
   PROFILES[rawName]={name:rawName,date:new Date().toLocaleDateString('de-DE'),items:srcItems};
-  _saveProfiles();renderProfileList();
+  _saveProfiles();if(_activeTab==='outfit')renderProfileList();   // Farbeditor ist auch aus dem Item Manager erreichbar
   showStatus('✅ Kopie "'+rawName+'" mit '+n+' Farbänderung(en) gespeichert','success');
 }
 
@@ -5665,7 +5765,7 @@ function profilesImport() {
           }
         }
         _saveProfiles();
-        renderProfileList();
+        if (_activeTab === 'outfit') renderProfileList();   // der Import-Knopf sitzt in den Einstellungen: aus jedem Tab erreichbar
         const msg = [
           added    ? added + ' neu'           : '',
           overwritten ? overwritten + ' umbenannt' : '',
@@ -5741,6 +5841,7 @@ function switchGroup(group){
 }
 
 function switchTab(tab) {
+  const prev = _activeTab;   // der Tab, der gerade verlassen wird (unten: sein DOM freigeben)
   _activeTab = tab;
   // Sichtbarkeits-Schleife nur, wenn sich der Obertab wirklich ändert (verhindert Lag bei Tab-Wechsel innerhalb einer Gruppe)
   const _grp = _tabGroupOf(tab);
@@ -5749,9 +5850,12 @@ function switchTab(tab) {
     document.getElementById('tab-'+t)?.classList.toggle('active', t===tab);
     document.getElementById('tab-'+t+'-btn')?.classList.toggle('active', t===tab);
   });
+  // Den verlassenen Tab entlasten: seine langen Listen aus dem DOM nehmen (die Daten bleiben unberührt, beim Zurückkommen zeichnet der Render neu)
+  if (prev && prev !== tab) _tabDomFreigeben(prev);
   // Schwere Render-Funktionen erst nach dem Paint ausführen → Tab schaltet sofort um, kein Lag beim Klick
-  if (tab === 'outfit')        { setTimeout(()=>{ renderOutfitList(); renderOutfitMemberChips(); renderProfileList(); _autoOutfitCode(); }, 0); }
-  if (tab === 'curse')         { setTimeout(()=>{ renderCurseTab(); _updateCurseDefaultOutfitBtn(); }, 0); }
+  // (Wache: wurde der Tab bis dahin schon wieder verlassen, würde der Render den eben geleerten Tab im Hintergrund neu aufbauen)
+  if (tab === 'outfit')        { setTimeout(()=>{ if (_activeTab !== 'outfit') return; renderOutfitList(); renderOutfitMemberChips(); renderProfileList(); _autoOutfitCode(); }, 0); }
+  if (tab === 'curse')         { setTimeout(()=>{ if (_activeTab !== 'curse') return; renderCurseTab(); _updateCurseDefaultOutfitBtn(); }, 0); }
   if (tab === 'bot')           { renderBotTab(); }
   if (tab === 'log')           { renderLogTab(); }
   if (tab === 'money')         { renderMoneyTab(); }
@@ -5771,6 +5875,20 @@ function switchTab(tab) {
   if (tab === 'variablen')     { if (typeof renderVariablenTab==='function') renderVariablenTab(); if (typeof _spielerRefreshRequest==='function') _spielerRefreshRequest(); if (typeof _startVariablenTimer==='function') _startVariablenTimer(); }
   if (tab !== 'variablen')     { if (typeof _stopVariablenTimer==='function') _stopVariablenTimer(); }
 
+}
+// Beim Verlassen eines Tabs den DOM seiner langen Listen freigeben (besuchte Tabs behielten sonst ihre 100.000+ Knoten).
+// Gezeichnet wird nur um; PROFILES, LSCG_DB, CURSE_DB, _mbsWheelData und alle Bilder bleiben unberührt. Die Freigabe-Funktionen
+// liegen bei ihren Tabs und werden erst beim Aufruf nachgeschlagen (fehlt eine, wird der Tab übersprungen). Ein Fehler darin
+// darf den Tab-Wechsel nie blockieren.
+function _tabDomFreigeben(tab) {
+  try {
+    switch (tab) {
+      case 'curse':       if (typeof _curseDomFreigeben === 'function') _curseDomFreigeben(); break;
+      case 'outfit':      if (typeof _profilDomFreigeben === 'function') _profilDomFreigeben(); break;
+      case 'outfit-scan': if (typeof _osDomFreigeben === 'function') _osDomFreigeben(); break;
+      case 'lscg-wheel':  if (typeof _mbsDomFreigeben === 'function') _mbsDomFreigeben(); break;
+    }
+  } catch (e) { console.warn('[Tab] DOM freigeben:', tab, e); }
 }
 // Initiale Obertab-Sichtbarkeit: nur Items-Gruppe zeigen
 try { if (document.readyState!=='loading') _applyGroupUI('items'); else document.addEventListener('DOMContentLoaded', ()=>_applyGroupUI('items')); } catch(e){}
@@ -5885,6 +6003,15 @@ function _showChangeBadge(added, updated) {
 }
 
 let CURSE_DB    = {};   // key → entry (from CurseScanner.database)
+// Seitenleisten-Zähler der Curse-Einträge: Object.keys(CURSE_DB) erzeugte alle 3 s ein Array mit 167.000 Schlüsseln. Jetzt wird ohne Array
+// gezählt und höchstens alle 15 s (oder nach _updateCurseStats).
+const _curseZaehlStand = { n: 0, ts: 0 };
+function _curseZaehlen() { let n = 0; for (const k in CURSE_DB) n++; return n; }
+function _curseAnzahlGedrosselt() {
+  const jetzt = Date.now();
+  if (jetzt - _curseZaehlStand.ts > 15000) { _curseZaehlStand.n = _curseZaehlen(); _curseZaehlStand.ts = jetzt; }
+  return _curseZaehlStand.n;
+}
 let CURSE_LSCG  = {};   // key → entry (from CurseScanner.lscgTable)
 let CURSE_CACHE_LSCG = {}; // from lscgCache
 
@@ -6017,19 +6144,25 @@ function _handleCurseData(data) {
     : new Set(_lastRoomMembers.map(function(m) { return String(m.num); }));
 
   let _addedKeys = [];
+  // Delta-Scan: hat sich etwas geändert, das in der Liste zu SEHEN ist? (nur Zeitstempel = nein → die Liste bleibt, wie sie ist)
+  let _sichtbarGeaendert = false, _gruppeGeaendert = false, _cursedGeaendert = false, _seenOwnersListe = [];
 
   if (isDelta) {
     // ── Delta-Merge: nur geänderte Einträge ersetzen, Rest bleibt unberührt ──
     // (inkl. vorhandener ZuletztGescannt-Timestamps abwesender Besitzer)
     for (const k in data.delta) {
       const entry = data.delta[k];
-      if (!CURSE_DB[k]) _addedKeys.push(k);
+      const alt = CURSE_DB[k];
+      if (!alt) _addedKeys.push(k);
       if (entry.IstCursed) {
         const ownerNum = String(entry.Besitzer?.Nummer ?? '');
         if (_roomNums.has(ownerNum)) entry.ZuletztGescannt = _now;
-        else if (CURSE_DB[k]?.ZuletztGescannt) entry.ZuletztGescannt = CURSE_DB[k].ZuletztGescannt;
+        else if (alt?.ZuletztGescannt) entry.ZuletztGescannt = alt.ZuletztGescannt;
       }
       CURSE_DB[k] = entry;
+      if (!alt || _curseSicht(alt) !== _curseSicht(entry)) _sichtbarGeaendert = true;
+      if (!alt || alt.Gruppe !== entry.Gruppe) _gruppeGeaendert = true;
+      if (!alt || !!alt.IstCursed !== !!entry.IstCursed) _cursedGeaendert = true;
       _lscgNameNachtragen(entry.Besitzer);
     }
     // lscgTable/lscgCache sind klein – BC sendet sie weiterhin vollständig
@@ -6082,14 +6215,28 @@ function _handleCurseData(data) {
       if (on && _roomNums.has(on)) _seenOwners.add(on);
     }
     _seenOwners.forEach(function(on) { CURSE_SCAN_META[on] = { room: _scanRoom, time: _scanTime }; });
+    _seenOwnersListe = [..._seenOwners];
     if (_seenOwners.size > 0) _saveCurseScanMeta();
   }
 
-  _updateCurseStats();
-  _populateSlotFilter();
-  if (_activeTab === 'curse') renderCurseTab();
+  // Früher baute schon ein Delta mit 3 Einträgen Statistik, Slot-Liste und die GANZE Liste neu (bei 167.000 Einträgen 0,7 s und ein DOM aus
+  // 170.000 Knoten bei jedem Join/Scan). Jetzt nur, was sich wirklich geändert hat; sonst werden nur Raum/Zeit im Besitzer-Kopf nachgezogen.
+  if (!isDelta || _addedKeys.length || _cursedGeaendert) _updateCurseStats(); else _updateCurseStats(true);
+  if (!isDelta || _addedKeys.length || _gruppeGeaendert) _populateSlotFilter();
+  if (_activeTab === 'curse') {
+    if (!isDelta) renderCurseTab();
+    else {
+      // Die Suche schaut auch auf den Raumnamen (CURSE_SCAN_META), und die "Neu"-Markierungen laufen mit der Zeit ab (5 min / 1 h):
+      // dann trotz unveränderter Einträge höchstens einmal pro Minute neu zeichnen. Die gezeigte Länge bleibt (_curseBehalten).
+      const suche = (document.getElementById('curseSearch')?.value || '').trim();
+      const raumSucheBetroffen = !!suche && _seenOwnersListe.length > 0;
+      const zeitAbgelaufen = Date.now() - _curseLetzterRender > 60000;
+      if (_sichtbarGeaendert || _addedKeys.length || raumSucheBetroffen || zeitAbgelaufen) { _curseBehalten = true; _debouncedRenderCurseTab(); }
+      else _curseMetaAktualisieren(_seenOwnersListe);
+    }
+  }
 
-  const total  = Object.keys(CURSE_DB).length;
+  const total  = _curseZaehlen();
   const isAuto = data._auto === true;
 
   // Change-Detection: BC sendet neuDB/aktualisiert direkt mit → kein teurer JSON.stringify-Vergleich
@@ -6124,6 +6271,10 @@ const _curseActiveFilters = new Set();  // 'neu' | 'cursed' | 'fav' | 'outfit' |
 let _pendingExport = false;
 let _curseEntryMap = {};    // rowId → dbKey, for safe onclick
 let _curseOwnerData = {};   // ownerNum → { name, num, items[] } — für Lazy Row Rendering
+const _curseOffenMerk = new Set();   // gemerkte aufgeklappte Besitzer-Blöcke (ids): beim Verlassen des Tabs und alle, die gerade nicht gezeichnet sind
+let _curseLetzterRender = 0;         // Zeitpunkt des letzten Zeichnens (die "Neu"-Markierungen sind zeitabhängig: 5 min / 1 h)
+let _curseBehalten = false;          // true: das nächste Zeichnen hält die bisher gezeigte Länge (Scan – die Scrollposition bleibt); false: von vorn (Filter/Suche)
+const CURSE_MAX_VORAB = 1500;        // so viele Besitzer-Blöcke höchstens vorab; aufgeklappte dahinter öffnen sich, sobald ihre Portion kommt
 
 function toggleCacheFilter() {
   const el = document.getElementById('fc-cache');
@@ -6243,12 +6394,86 @@ function _populateSlotFilter() {
     }).join('');
 }
 
-function _updateCurseStats() {
-  const entries = Object.values(CURSE_DB);
-  document.getElementById('csStat-total').textContent  = entries.length;
-  document.getElementById('csStat-cursed').textContent = entries.filter(e=>e.IstCursed).length;
+function _updateCurseStats(nurKlein) {
+  _curseZaehlStand.ts = 0;   // der Seitenleisten-Zähler zählt beim nächsten Takt neu
   document.getElementById('csStat-lscg').textContent   = Object.keys(CURSE_LSCG).length;
   document.getElementById('csStat-cache').textContent  = Object.keys(CURSE_CACHE_LSCG).length;
+  if (nurKlein) return;   // Delta ohne neue/geänderte Crafts: Gesamt- und Cursed-Zahl bleiben, wie sie sind
+  let n = 0, cursed = 0;
+  for (const k in CURSE_DB) { n++; if (CURSE_DB[k]?.IstCursed) cursed++; }
+  document.getElementById('csStat-total').textContent  = n;
+  document.getElementById('csStat-cursed').textContent = cursed;
+}
+
+// Alles, was an einem Eintrag in der Liste zu sehen ist (für den Delta-Vergleich: nur Zeitstempel zählen nicht)
+function _curseSicht(e) {
+  const l = e.LSCG;
+  return [e.CraftName, e.ItemName, e.Gruppe, e.IstCursed ? 1 : 0, e.IstLSCGCurse ? 1 : 0, e.Property, e.Private ? 1 : 0, e.Farbe, e.Description,
+    e.LSCGAusCache ? 1 : 0, l ? [l.Name, l.OutfitKey, l.Speed, l.Enabled, l.Inexhaustable].join('~') : '', e.Besitzer && e.Besitzer.Name, _getNeuType(e)].join('|');
+}
+
+// Craft & Curse: DOM beim Verlassen des Tabs freigeben. Die DATEN bleiben unberührt; aufgeklappte Besitzer werden gemerkt und beim
+// Zurückkommen wieder aufgeklappt, noch wartende Notizen vorher geschrieben. Aufgerufen von switchTab.
+function _curseDomFreigeben() {
+  _curseKommentareSichern();
+  const body = document.getElementById('curseBody');
+  if (!body) return;
+  body.querySelectorAll('.curse-owner-block.open').forEach(b => _curseOffenMerk.add(b.id));
+  _plAbbauen(body);
+  body.querySelectorAll('.curse-owner-block').forEach(b => b.remove());
+  _curseOwnerData = {};
+  _curseEntryMap = {};
+}
+
+// Raum und Zeit im Kopf eines Besitzers ("📍Raum 🕐Zeit"); eigene Klasse, damit ein Scan sie nachziehen kann, ohne die Liste neu zu bauen
+function _curseMetaHtml(num) {
+  const meta = CURSE_SCAN_META[String(num)] ?? null;
+  return meta
+    ? '<span class="curse-owner-meta" style="font-size:.6875rem;color:var(--text3);white-space:nowrap;margin-left:4px" title="Zuletzt gescannt">'
+      + '📍' + (meta.room ? escHtml(meta.room) : '?') + ' &nbsp;🕐' + escHtml(meta.time) + '</span>'
+    : '';
+}
+function _curseMetaAktualisieren(nummern) {
+  for (const num of nummern || []) {
+    const block = document.getElementById('co_' + num);
+    const hdr = block && block.querySelector('.curse-owner-hdr');
+    if (!hdr) continue;   // Besitzer gerade nicht im DOM (noch nicht gescrollt / gefiltert): beim Zeichnen kommt die Meta ohnehin mit
+    const html = _curseMetaHtml(num);
+    if (!html) continue;
+    const alt = hdr.querySelector('.curse-owner-meta');
+    if (alt) alt.outerHTML = html;
+    else { const nr = hdr.querySelector('.curse-owner-num'); if (nr) nr.insertAdjacentHTML('afterend', html); }
+  }
+}
+
+// Ein Besitzer-Block (Kopf; die Zeilen entstehen erst beim Aufklappen). Zählt die Abzeichen in EINEM Durchlauf.
+function _curseBlockHtml(owner, wasOpen) {
+  const blockId = 'co_' + owner.num;
+  let lscgCount = 0, cursedCount = 0, ownerFavCount = 0, ownerOutfitCount = 0;
+  for (const i of owner.items) {
+    if (i.IstLSCGCurse) lscgCount++;
+    if (i.IstCursed) cursedCount++;
+    const k2 = (i.Besitzer?.Nummer ?? '') + ':' + i.ItemName + ':' + i.CraftName;
+    if (CURSE_FAVOURITES.has(k2)) ownerFavCount++;
+    if (CURSE_OUTFIT_FLAGS[k2]) ownerOutfitCount++;
+  }
+  return '<div class="curse-owner-block' + (wasOpen ? ' open' : '') + '" id="' + blockId + '">'
+    + '<div class="curse-owner-hdr" onclick="toggleCurseOwner(\'' + blockId + '\')">'
+    + '<span class="curse-owner-name">' + escHtml(owner.name) + '</span>'
+    + '<span class="curse-owner-num">#' + owner.num + '</span>'
+    + _curseMetaHtml(owner.num)
+    + (lscgCount ? '<span class="curse-owner-count" style="background:var(--gd);color:var(--green)">🧿 ' + lscgCount + '</span>' : '')
+    + (cursedCount ? '<span class="curse-owner-count">🔮 ' + cursedCount + '</span>' : '')
+    + '<span class="curse-owner-count" style="background:var(--bg3);color:var(--text2)">' + owner.items.length + '</span>'
+    + (ownerFavCount ? '<span class="curse-owner-count curse-owner-fav-badge" style="background:rgba(251,191,36,.12);color:#fbbf24;border-color:rgba(251,191,36,.3)">⭐ ' + ownerFavCount + '</span>' : '<span class="curse-owner-fav-badge" style="display:none"></span>')
+    + '<span class="curse-owner-count curse-owner-outfit-badge" style="background:rgba(52,211,153,0.12);color:#6ee7b7;border-color:rgba(52,211,153,0.3);' + (!ownerOutfitCount ? 'display:none' : '') + '" title="Als Outfit markierte Items">👗 ' + ownerOutfitCount + '</span>'
+    + '<button onclick="event.stopPropagation();curseSaveAllAsProfile(\'' + owner.num + '\')"'
+      + ' style="margin-left:auto;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.3);color:#a78bfa;cursor:pointer;font-size:.75rem;padding:2px 8px;border-radius:4px;white-space:nowrap"'
+      + ' title="Alle Curses als Outfit-Profil speichern">💾 Alle speichern</button>'
+    + '<span class="curse-owner-chevron">▶</span>'
+    + '</div>'
+    + '<div class="curse-rows-body" id="cb_' + owner.num + '"></div>'
+    + '</div>';
 }
 
 // ── Render Curse Tab ──────────────────────────────────
@@ -6303,29 +6528,41 @@ function renderCurseTab() {
     empty.querySelector ? (empty.innerHTML = Object.keys(CURSE_DB).length
       ? '<div style="font-size:1.5rem;margin-bottom:8px">🔍</div>Keine Treffer für die gewählten Filter.'
       : '<div style="font-size:2rem;margin-bottom:8px">🔮</div>Noch kein Scan. Klicke <strong>Scannen</strong>.') : null;
+    _plAbbauen(body);
+    _curseBehalten = false;
+    body.querySelectorAll('.curse-owner-block.open').forEach(b => _curseOffenMerk.add(b.id));   // aufgeklappte Besitzer merken: nach dem Löschen der Suche sind sie wieder offen
     body.querySelectorAll('.curse-owner-block').forEach(b => b.remove());
     if (colHdrEl) colHdrEl.innerHTML = '';   // Spaltenkopf ohne Zeilen darunter wäre verwaist
     return;
   }
   empty.style.display = 'none';
 
-  // Group by owner (skip entries without Besitzer)
-  const byOwner = {};
+  // Group by owner (skip entries without Besitzer). Die Einträge selbst werden NICHT kopiert (früher {...e,_idx}: ~55 MB und ~100 ms je Zeichnen).
+  _curseKommentareSichern();   // noch wartende Notizen schreiben, bevor die Zeilen (und ihre rowIds) neu entstehen
+  const byOwner = new Map();
   _curseOwnerData = {};  // Reset Lazy-Cache
   _curseEntryMap  = {};  // Reset Row-Map
-  entries.forEach((e, idx) => {
-    if (!e?.Besitzer?.Nummer) return;
+  for (const e of entries) {
+    if (!e?.Besitzer?.Nummer) continue;
     const key = e.Besitzer.Nummer + ':' + e.Besitzer.Name;
-    if (!byOwner[key]) byOwner[key] = { name: e.Besitzer.Name, num: e.Besitzer.Nummer, items: [] };
-    byOwner[key].items.push({ ...e, _idx: idx });
-  });
+    let o = byOwner.get(key);
+    if (!o) { o = { name: e.Besitzer.Name, num: e.Besitzer.Nummer, items: [] }; byOwner.set(key, o); }
+    o.items.push(e);
+  }
+  const owners = [...byOwner.values()];
   // Store for lazy rendering
-  Object.values(byOwner).forEach(o => { _curseOwnerData[o.num] = o; });
+  owners.forEach(o => { _curseOwnerData[o.num] = o; });
 
   // Offene Blöcke merken, BEVOR sie entfernt werden – sonst findet die wasOpen-Abfrage unten nichts
   // und jedes Neu-Rendern (Suche, Filter, Scan) klappt alle Besitzer wieder zu.
   const openBlockIds = new Set([...body.querySelectorAll('.curse-owner-block.open')].map(b => b.id));
+  _curseOffenMerk.forEach(id => openBlockIds.add(id));   // beim Verlassen des Tabs gemerkt (der DOM war dann leer)
+  _curseOffenMerk.clear();
+  const vorherGezeigt = _curseBehalten ? _plGezeigt(body) : 0;   // Scan: die bisher gezeigte Länge halten, sonst springt die Scrollposition
+  _curseBehalten = false;
+  _curseLetzterRender = Date.now();
   // Remove existing owner blocks from body (col-headers live in #curseColHdr, separate element)
+  _plAbbauen(body);
   body.querySelectorAll('.curse-owner-block').forEach(b => b.remove());
 
   // Inject/refresh column header row into the fixed header container above the scroll body
@@ -6347,53 +6584,26 @@ function renderCurseTab() {
     colHdrEl.appendChild(colHeaders);
   }
 
-  Object.entries(byOwner).forEach(([ownerKey, owner]) => {
-    const blockId = 'co_' + owner.num;
-    const wasOpen = openBlockIds.has(blockId);
-
-    const block = document.createElement('div');
-    block.className = 'curse-owner-block' + (wasOpen ? ' open' : '');
-    block.id = blockId;
-
-    const lscgCount = owner.items.filter(i => i.IstLSCGCurse).length;
-    const cursedCount = owner.items.filter(i => i.IstCursed).length;
-    const ownerFavCount = owner.items.filter(i => {
-      const k2 = (i.Besitzer?.Nummer ?? '') + ':' + i.ItemName + ':' + i.CraftName;
-      return CURSE_FAVOURITES.has(k2);
-    }).length;
-    const ownerOutfitCount = owner.items.filter(i => {
-      const k2 = (i.Besitzer?.Nummer ?? '') + ':' + i.ItemName + ':' + i.CraftName;
-      return !!CURSE_OUTFIT_FLAGS[k2];
-    }).length;
-
-    const _meta = CURSE_SCAN_META[String(owner.num)] ?? null;
-    const _metaHtml = _meta
-      ? '<span style="font-size:.6875rem;color:var(--text3);white-space:nowrap;margin-left:4px" title="Zuletzt gescannt">'
-        + '📍' + (_meta.room ? escHtml(_meta.room) : '?') + ' &nbsp;🕐' + escHtml(_meta.time) + '</span>'
-      : '';
-
-    block.innerHTML =
-      '<div class="curse-owner-hdr" onclick="toggleCurseOwner(\'' + blockId + '\')">'+
-        '<span class="curse-owner-name">'+escHtml(owner.name)+'</span>'+
-        '<span class="curse-owner-num">#'+owner.num+'</span>'+
-        _metaHtml +
-        (lscgCount ? '<span class="curse-owner-count" style="background:var(--gd);color:var(--green)">🧿 '+lscgCount+'</span>' : '')+
-        (cursedCount ? '<span class="curse-owner-count">🔮 '+cursedCount+'</span>' : '')+
-        '<span class="curse-owner-count" style="background:var(--bg3);color:var(--text2)">'+owner.items.length+'</span>'+
-        (ownerFavCount ? '<span class="curse-owner-count curse-owner-fav-badge" style="background:rgba(251,191,36,.12);color:#fbbf24;border-color:rgba(251,191,36,.3)">⭐ '+ownerFavCount+'</span>' : '<span class="curse-owner-fav-badge" style="display:none"></span>')+
-        '<span class="curse-owner-count curse-owner-outfit-badge" style="background:rgba(52,211,153,0.12);color:#6ee7b7;border-color:rgba(52,211,153,0.3);'+(!ownerOutfitCount?'display:none':'')+'" title="Als Outfit markierte Items">👗 '+ownerOutfitCount+'</span>'+
-        '<button onclick="event.stopPropagation();curseSaveAllAsProfile(\'' + owner.num + '\')"'
-          + ' style="margin-left:auto;background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.3);color:#a78bfa;cursor:pointer;font-size:.75rem;padding:2px 8px;border-radius:4px;white-space:nowrap"'
-          + ' title="Alle Curses als Outfit-Profil speichern">💾 Alle speichern</button>'+
-        '<span class="curse-owner-chevron">▶</span>'+
-      '</div>'+
-      '<div class="curse-rows-body" id="cb_'+owner.num+'"></div>';
-
-    body.appendChild(block);
-
-    // Lazy: Rows nur für bereits offene Blöcke sofort rendern
-    if (wasOpen) _renderCurseOwnerRows(owner.num);
-  });
+  // Besitzer-Blöcke portionsweise: zuerst die ersten, der Rest beim Scrollen (siehe _plStart). Aufgeklappte Besitzer sind immer gleich dabei.
+  // (Früher alle 12.000 auf einmal: 170.000 DOM-Knoten.) Die Daten und alle Filter/Suchen arbeiten weiter auf ALLEN Einträgen.
+  // Aufgeklappte Besitzer bis CURSE_MAX_VORAB kommen gleich mit; weiter hinten liegende öffnen sich, sobald ihre Portion nachgeladen wird
+  // (sonst zöge ein einziger offener Besitzer ganz unten die ganze Liste vor – das alte Speicherproblem).
+  let letzterOffen = -1;
+  owners.forEach((o, i) => { if (i < CURSE_MAX_VORAB && openBlockIds.has('co_' + o.num)) letzterOffen = i; });
+  _plStart(body, {
+    anzahl: owners.length,
+    name: 'Besitzern',
+    gewicht: i => (openBlockIds.has('co_' + owners[i].num) ? 1 + owners[i].items.length : 1),
+    mindestens: Math.min(owners.length, Math.max(letzterOffen + 1, Math.min(vorherGezeigt, CURSE_MAX_VORAB))),
+    bauen: (von, bis) => owners.slice(von, bis).map(o => _curseBlockHtml(o, openBlockIds.has('co_' + o.num))).join(''),
+    nachher: () => {
+      openBlockIds.forEach(id => {
+        if (document.getElementById(id)) { _renderCurseOwnerRows(id.replace('co_', '')); _curseOffenMerk.delete(id); }
+      });
+    },
+  }, false);
+  // Aufgeklappte Besitzer, die (noch) nicht gezeichnet sind, für das nächste Zeichnen merken
+  openBlockIds.forEach(id => { if (!document.getElementById(id)) _curseOffenMerk.add(id); });
 }
 
 // ── Lazy Row Renderer: füllt tbody eines Owner-Blocks ────────
@@ -6518,15 +6728,31 @@ function toggleCurseDetail(detId, rowId) {
 
 // Debounce-Speicherung während des Tippens (500ms nach letzter Eingabe).
 // Verhindert Kommentar-Verlust wenn renderCurseTab den DOM neu baut bevor onchange feuert.
+// Der Eintrag (dbKey) wird SOFORT beim Tippen aufgelöst, nicht erst im Timer: renderCurseTab leert _curseEntryMap, und dieselbe rowId zeigt nach
+// einem Neuzeichnen (Filter, Suche, Scan) auf einen anderen Eintrag – der Kommentar ging verloren oder landete am falschen Item.
+// _curseKommentareSichern() schreibt noch wartende Kommentare vor jedem Neuzeichnen und beim Verlassen des Tabs.
 const _commentDebounceTimers = {};
 function _debounceCurseComment(el) {
   const rowId = el.dataset.rowid;
   if (!rowId) return;
-  clearTimeout(_commentDebounceTimers[rowId]);
-  _commentDebounceTimers[rowId] = setTimeout(function() {
-    saveCurseCommentById(rowId, el.value);
+  const key = _curseEntryMap[rowId];
+  if (!key) return;
+  if (_commentDebounceTimers[rowId]) clearTimeout(_commentDebounceTimers[rowId].t);
+  _commentDebounceTimers[rowId] = {
+    key, el,
+    t: setTimeout(function() {
+      delete _commentDebounceTimers[rowId];
+      saveCurseComment(key, el.value);
+    }, 500),
+  };
+}
+function _curseKommentareSichern() {
+  for (const rowId of Object.keys(_commentDebounceTimers)) {
+    const w = _commentDebounceTimers[rowId];
     delete _commentDebounceTimers[rowId];
-  }, 500);
+    clearTimeout(w.t);
+    try { saveCurseComment(w.key, w.el.value); } catch (e) { console.warn('[Curse] Kommentar sichern:', e); }
+  }
 }
 
 function saveCurseCommentById(rowId, val) {
@@ -7018,7 +7244,7 @@ function scanOutfitAndSave() {
     if (!items?.length) { showStatus('❌ Keine Items erhalten', 'error'); return; }
     const { filteredItems, keepHairGroups } = _applyHairBaseline(items);
     _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, undefined, !tgtNum);
-    renderProfileList();
+    if (_activeTab === 'outfit') renderProfileList();   // die Antwort aus dem Spiel kommt asynchron – der Tab kann inzwischen verlassen sein
   };
 
   bcSend({ type: 'GET_CHAR_APPEARANCE', memberNum: tgtNum, reqId });
@@ -7069,7 +7295,7 @@ function _curseSaveAsProfileSilent(dbKey, afterSave) {
       keepHairGroups: keepHairGroups?.length ? keepHairGroups : undefined,
     };
     _saveProfiles();
-    renderProfileList();
+    if (_activeTab === 'outfit') renderProfileList();   // läuft aus Craft & Curse / dem Bot-Takt heraus, nicht im Profil-Tab
     showStatus('✅ Profil "' + profileName + '" gespeichert (' + items.length + ' Items)', 'success');
     if (typeof afterSave === 'function') afterSave();
   };
@@ -7398,7 +7624,8 @@ function curseClearAndScan() {
     if (gruppeOverrides && typeof gruppeOverrides === 'object') Object.assign(CURSE_GRUPPE_OVERRIDES, gruppeOverrides);
     // Erst rendern nachdem ALLE Daten geladen sind. Die Slot-Liste wird bisher nur durch einen Scan befüllt –
     // nach einem Neustart wäre sie leer (und ein Start-Slot aus den Einstellungen wirkungslos).
-    if (document.getElementById('curseBody') && Object.keys(CURSE_DB).length) { _populateSlotFilter(); renderCurseTab(); }
+    // (Die Liste selbst nur zeichnen, wenn der Tab gerade offen ist; sonst baut ihn switchTab beim Öffnen auf – nicht schon beim Start im versteckten Tab.)
+    if (document.getElementById('curseBody') && Object.keys(CURSE_DB).length) { _populateSlotFilter(); if (_activeTab === 'curse') renderCurseTab(); }
     // War die Verbindung schneller als dieses Laden, ging der Push beim PONG
     // mit leerer CURSE_DB raus – jetzt nachholen, bevor der erste Full-Sync
     // den Bestand durch die kleinere BC-Sicht ersetzt.
@@ -8092,7 +8319,10 @@ async function exportInfoSammeln() {
   z.push('OBERFLÄCHE (jetzt gezeichnet)');
   const n = (sel) => sicher(() => document.querySelectorAll(sel).length, 0);
   z.push('DOM-Knoten gesamt: ' + zahl(n('*')) + ' · Bilder mit Quelle: ' + zahl(n('img[src]')) + ' von ' + zahl(n('img[data-lk]')) + ' Lazy-Bildern');
-  z.push('Karten: Profile ' + zahl(n('#profileListEl .pc')) + ' · LSCG ' + zahl(n('#outfitScanBody .os-card')) + ' · Wheel ' + zahl(n('#wheelOutfitBody .os-card')));
+  // Die Listen werden portionsweise gezeichnet: "gezeichnet von gesamt" (die Gesamtzahl kommt aus den Daten, nicht aus dem DOM)
+  const lscgGesamt = sicher(() => Object.values(LSCG_DB).reduce((s, e) => s + (e?.versions?.length || 0), 0), 0);
+  z.push('Karten gezeichnet: Profile ' + zahl(n('#profileListEl .pc')) + ' von ' + zahl(sicher(() => Object.keys(PROFILES).length, 0))
+    + ' · LSCG ' + zahl(n('#outfitScanBody .os-card')) + ' von ' + zahl(lscgGesamt) + ' (Karten entstehen erst in Sichtnähe) · Wheel ' + zahl(n('#wheelOutfitBody .os-card')));
 
   // ── Ladezeiten ──
   z.push('');
@@ -8118,6 +8348,8 @@ async function exportInfoSammeln() {
     const m = messen(fn);
     z.push(name + ': ' + m.ms + ' ms' + (m.r && m.r.fehler ? ' (Fehler: ' + m.r.fehler + ')' : '') + ' · ' + zahl(n(sel)) + ' Einträge im DOM');
   }
+  // Die Messung hat auch die Listen der gerade nicht offenen Tabs aufgebaut: wieder freigeben (der offene Tab bleibt, wie er ist)
+  ['outfit', 'outfit-scan', 'lscg-wheel', 'curse'].forEach(t => { if (t !== _activeTab) _tabDomFreigeben(t); });
   z.push('Duplikat-Erkennung (alle Profile): ' + messen(() => _profilDupInfo()).ms + ' ms');
   z.push('Profil-Filter/Suche: ' + messen(() => _profilGefiltert()).ms + ' ms');
 
@@ -8214,7 +8446,9 @@ async function exportInfoKopieren() {
    CurseScanner.loadDatabase fuegt nur zusammen. */
 function _pushCurseDBToBC() {
   if (!_connected) return false;
-  if (Object.keys(CURSE_DB).length === 0) return false;
+  let leer = true;
+  for (const k in CURSE_DB) { leer = false; break; }
+  if (leer) return false;
   bcSend({ type: 'LOAD_CURSE_DB', database: CURSE_DB }, true);
   // Nur der LSCG-Cache geht separat – Craft-Eintraege stecken schon in CURSE_DB
   if (Object.keys(CURSE_CACHE_LSCG).length > 0) {
@@ -8908,6 +9142,116 @@ function _lazyImgBeobachten(container, neu) {
   imgs.forEach(i => io.observe(i));
 }
 
+// ── Lange Listen portionsweise zeichnen ─────────────────────────────────
+// Craft & Curse (12.000 Besitzer), Outfit & Profile (4.300 Karten) und LSCG Outfits (6.900 Spieler) bauten früher ALLES auf einmal: über
+// 170.000 DOM-Knoten (je rund 2,3 KB) – und bei jedem Scan wieder von vorn. Jetzt entstehen zuerst nur die ersten Einträge; ein Platzhalter
+// am Ende der Liste (IntersectionObserver) holt beim Scrollen die nächste Portion. An den DATEN ändert sich nichts, nur daran, was gerade
+// im DOM steht. Beim Verlassen des Tabs gibt _plAbbauen den Beobachter frei.
+//   opt.anzahl          Einträge insgesamt
+//   opt.bauen(von, bis) HTML der Einträge von (inklusive) bis (exklusive)
+//   opt.gewicht(i)      Gewicht des Eintrags i (Standard 1); eine Portion endet, sobald ihr Gewicht das Budget erreicht
+//   opt.budget          Gewicht einer Portion (Standard PL_BUDGET)
+//   opt.mindestens      so viele Einträge müssen gleich da sein (aufgeklappte Besitzer, Karte im Bearbeiten-Modus …)
+//   opt.nachher(cont)   nach jedem Einfügen (z. B. Lazy-Bilder beobachten)
+//   opt.name            Beschriftung im Platzhalter ("Besitzern")
+// Ohne IntersectionObserver (alte Umgebungen, Tests) wird wie früher alles auf einmal gebaut.
+const PL_BUDGET = 120;
+const OS_MAX_VORAB = 1500;   // LSCG Outfits: so viele Spieler-Hüllen höchstens vorab beim Neuzeichnen (wie CURSE_MAX_VORAB)
+const _plZustand = new WeakMap();   // Container → { opt, bis, io }
+
+// Ende (exklusiv) der Portion, die bei `von` beginnt. Mindestens ein Eintrag je Portion, damit es immer weitergeht.
+function _plGrenze(von, opt) {
+  const n = opt.anzahl, budget = opt.budget || PL_BUDGET, gew = opt.gewicht;
+  let bis = von, g = 0;
+  while (bis < n && (bis === von || g < budget)) { const w = gew ? gew(bis) : 1; g += (w >= 1 ? w : 1); bis++; }   // Gewicht 0/NaN zählt als 1, sonst käme nie eine Grenze
+  return bis;
+}
+function _plIstPlatzhalter(el) { return !!(el && el.classList && el.classList.contains('liste-mehr')); }
+function _plPlatzhalterHtml(z) {
+  const n = z.opt.anzahl;
+  return '<div class="liste-mehr" data-pl="1"><span class="liste-mehr-txt">' + z.bis.toLocaleString('de-DE') + ' von ' + n.toLocaleString('de-DE')
+    + ' ' + escHtml(z.opt.name || 'Einträgen') + ' gezeigt – der Rest erscheint beim Scrollen</span> '
+    + '<button type="button" class="liste-mehr-alle" onclick="_plAlle(this)" title="Alles auf einmal zeichnen (braucht bei großen Listen viel Arbeitsspeicher; Strg+F findet dann alles)">Alle anzeigen</button></div>';
+}
+// Beobachter und Platzhalter wegnehmen (Tab verlassen, neu zeichnen). Der Inhalt der Liste bleibt unberührt.
+function _plAbbauen(container) {
+  if (!container) return;
+  const z = _plZustand.get(container);
+  if (z && z.io) { try { z.io.disconnect(); } catch (e) {} }
+  _plZustand.delete(container);
+  const l = container.lastElementChild;
+  if (_plIstPlatzhalter(l)) l.remove();
+}
+function _plNachher(container, z) {
+  if (!z.opt.nachher) return;
+  try { z.opt.nachher(container); } catch (e) { console.warn('[Liste] nachher:', e); }
+}
+// Nächster scrollbarer Vorfahre (null = die Seite selbst). Mit dem Standard-Root greift rootMargin NICHT über den Rand eines
+// verschachtelten Scroll-Containers hinaus – das Vorladen würde erst im sichtbaren Bereich beginnen.
+function _plScrollRoot(el) {
+  if (typeof getComputedStyle !== 'function' || typeof document === 'undefined') return null;
+  for (let p = el && el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+    let oy = '';
+    try { oy = getComputedStyle(p).overflowY; } catch (e) { return null; }
+    if (oy === 'auto' || oy === 'scroll') return p;
+  }
+  return null;
+}
+function _plBeobachten(container, z) {
+  const sent = container.lastElementChild;
+  if (!_plIstPlatzhalter(sent) || typeof IntersectionObserver === 'undefined') return;
+  z.io = new IntersectionObserver(function (entries) {
+    for (const e of entries) if (e.isIntersecting) { _plMehr(container, false); return; }
+  }, { root: _plScrollRoot(container), rootMargin: '1500px 0px' });   // genug Vorlauf: beim Scrollen ist die nächste Portion schon da
+  z.io.observe(sent);
+}
+// Liste zeichnen. ersetzen=true: Inhalt des Containers ersetzen; false: hinten anfügen (der Aufrufer hat Altes schon entfernt).
+// Gibt zurück, wie viele Einträge jetzt im DOM stehen.
+function _plStart(container, opt, ersetzen) {
+  if (!container) return 0;
+  _plAbbauen(container);
+  const n = opt.anzahl;
+  const z = { opt, bis: 0, io: null };
+  _plZustand.set(container, z);
+  if (!n) { if (ersetzen) container.innerHTML = ''; return 0; }
+  let bis = _plGrenze(0, opt);
+  if (opt.mindestens && opt.mindestens > bis) bis = Math.min(n, opt.mindestens);
+  if (typeof IntersectionObserver === 'undefined') bis = n;
+  z.bis = bis;
+  const html = opt.bauen(0, bis) + (bis < n ? _plPlatzhalterHtml(z) : '');
+  if (ersetzen) container.innerHTML = html; else container.insertAdjacentHTML('beforeend', html);
+  if (bis < n) _plBeobachten(container, z);
+  _plNachher(container, z);
+  return bis;
+}
+// Nächste Portion (oder alles) vor den Platzhalter setzen
+function _plMehr(container, alle) {
+  const z = _plZustand.get(container);
+  if (!z || z.bis >= z.opt.anzahl) return false;
+  const sent = container.lastElementChild;
+  if (!_plIstPlatzhalter(sent)) return false;
+  const bis = alle ? z.opt.anzahl : _plGrenze(z.bis, z.opt);
+  const html = z.opt.bauen(z.bis, bis);
+  z.bis = bis;
+  sent.insertAdjacentHTML('beforebegin', html);
+  if (bis >= z.opt.anzahl) {
+    sent.remove();
+    if (z.io) { try { z.io.disconnect(); } catch (e) {} z.io = null; }
+  } else {
+    const t = sent.querySelector('.liste-mehr-txt');
+    if (t) t.textContent = bis.toLocaleString('de-DE') + ' von ' + z.opt.anzahl.toLocaleString('de-DE') + ' ' + (z.opt.name || 'Einträgen') + ' gezeigt – der Rest erscheint beim Scrollen';
+    if (z.io) { z.io.unobserve(sent); z.io.observe(sent); }   // noch im Blick? Dann kommt sofort die nächste Portion
+  }
+  _plNachher(container, z);
+  return true;
+}
+function _plAlle(btn) {
+  const sent = btn && btn.closest ? btn.closest('.liste-mehr') : null;
+  if (sent && sent.parentElement) _plMehr(sent.parentElement, true);
+}
+// Wie viele Einträge stehen gerade im DOM? (0, wenn die Liste nicht portionsweise gezeichnet wurde)
+function _plGezeigt(container) { const z = container && _plZustand.get(container); return z ? z.bis : 0; }
+
 /* Fuer Werte, die INNERHALB eines JS-String-Literals in einem Inline-Handler
    stehen, also  onclick="f('<hier>')" . Zwei Ebenen: erst JS-Escaping, damit
    das Literal nicht bricht, dann HTML-Escaping, damit das Attribut nicht
@@ -9212,7 +9556,7 @@ function enrichProfileNamesWithIDs() {
   Object.keys(PROFILES).forEach(k => delete PROFILES[k]);
   Object.assign(PROFILES, newProfiles);
   _saveProfiles();
-  renderProfileList();
+  if (_activeTab === 'outfit') renderProfileList();   // Knopf in den Einstellungen: aus jedem Tab erreichbar
 
   // Vorschau im Panel anzeigen
   const box = document.getElementById('enrichPreviewBox');
@@ -10362,7 +10706,7 @@ function importAllData() {
         const extrasNeu = await _backupExtrasImport(d.extras);
         _mbsFavMigrieren();   // alte Wheel-Favoriten ("Spieler|Name") auf die eindeutigen Schlüssel
 
-        renderProfileList();
+        if (_activeTab === 'outfit') renderProfileList();
         if (_activeTab === 'curse') renderCurseTab();
         if (_activeTab === 'outfit-scan') renderOutfitScanTab();
         if (_activeTab === 'lscg-wheel') _renderMbsWheelTab();
@@ -11674,7 +12018,7 @@ function _osFavKarteAktualisieren(mk, idx, isFav) {
     karte.remove();
     if (!block.querySelector('.os-card')) block.remove();
     else { const z = block.querySelector('.os-member-vcnt'); if (z) z.textContent = _osVcntText(mk); }
-    return !!body.querySelector('.os-card');   // letzte Karte weg → Leermeldung per Komplett-Rendern
+    return !!body.querySelector('.os-member-block');   // letzter Spieler weg → Leermeldung per Komplett-Rendern (leere Lazy-Streifen haben noch keine Karten, zählen aber)
   }
   const stern = karte.querySelector('.os-card-fav');
   if (stern) { stern.classList.toggle('on', isFav); stern.textContent = isFav ? '⭐' : '☆'; }
@@ -11727,7 +12071,7 @@ function osSearch(q) {
   _osSearchQuery = q.trim().toLowerCase();
   // PERF: wie mbsWheelSearch – nicht bei jedem Tastendruck die ganze Liste neu zeichnen
   clearTimeout(_osSearchTimer);
-  _osSearchTimer = setTimeout(renderOutfitScanTab, 200);
+  _osSearchTimer = setTimeout(function() { if (_activeTab === 'outfit-scan') renderOutfitScanTab(); }, 200);   // Tab inzwischen verlassen: nicht im Hintergrund neu aufbauen
 }
 
 // ── Schlösser aus kopierten Outfits ──────────────────────────────────────────
@@ -13716,7 +14060,7 @@ function mbsWheelSearch(val) {
   clearTimeout(_mbsWheelSearchTimer);
   _mbsWheelSearchTimer = setTimeout(function() {
     _mbsWheelSearch = (val || '').toLowerCase().trim();
-    _renderMbsWheelTab();
+    if (_activeTab === 'lscg-wheel') _renderMbsWheelTab();   // Tab inzwischen verlassen: nur den Suchbegriff merken, nicht im Hintergrund neu aufbauen
   }, 200);
 }
 
@@ -13871,6 +14215,7 @@ function _renderMbsWheelTab() {
 
   if (!_mbsWheelData.length) {
     if (st) st.textContent = 'Noch keine MBS Wheel-Outfits gesehen.';
+    _wheelBeobachterLoesen(body);
     body.innerHTML = '<span style="font-size:.75rem;color:var(--text3);font-style:italic">Noch keine MBS Wheel-Outfits gesehen. Automatischer Scan beim Raum-Beitritt.</span>';
     _updateWheelTabBadge();
     return;
@@ -13948,6 +14293,7 @@ function _renderMbsWheelTab() {
     const why = _mbsWheelFilter === 'fav' ? 'Keine Favoriten' : _mbsWheelFilter === 'new' ? 'Nichts Neues (48h)'
       : _mbsWheelFilter === 'withshot' ? 'Keine Outfits mit Bild' : _mbsWheelFilter === 'noshot' ? 'Alle Outfits haben ein Bild'
       : 'Keine Ergebnisse für „' + escHtml(_mbsWheelSearch) + '"';
+    _wheelBeobachterLoesen(body);
     body.innerHTML = '<span style="font-size:.75rem;color:var(--text3);font-style:italic">' + why + '</span>';
     return;
   }
@@ -14033,33 +14379,58 @@ function _renderMbsWheelTab() {
       + '</div>';
   }
 
-  // Die ersten 30 Spieler sofort (füllen mehr als den Bildschirm), der Rest im Hintergrund in kleinen Häppchen von
-  // höchstens ~10 ms – kein Einfrieren, und man sieht nichts nachladen, weil alles fertig ist, bevor man hinscrollt.
-  // Ein neues Zeichnen bricht das Nachfüllen der vorigen ab (früher hängte sich der Rest einer alten Zeichnung an die neue).
-  const CHUNK = 30;
-  const token = ++_wheelFuellToken;
-  body.innerHTML = entries.slice(0, CHUNK).map(_buildWheelMemberHtml).join('');
-  _lazyImgBeobachten(body, true);
-  if (entries.length > CHUNK) {
-    const rest = entries.slice(CHUNK);
-    const nachfuellen = function() {
-      if (token !== _wheelFuellToken || _activeTab !== 'lscg-wheel') return;
-      const t0 = Date.now();
-      let html = '';
-      while (rest.length && Date.now() - t0 < 10) html += _buildWheelMemberHtml(rest.shift());
-      if (html) { body.insertAdjacentHTML('beforeend', html); _lazyImgBeobachten(body); }
-      if (rest.length) _naechsterLeerlauf(nachfuellen);
-    };
-    _naechsterLeerlauf(nachfuellen);
-  }
+  // Spieler-Blöcke portionsweise (siehe "Lange Listen portionsweise zeichnen"): zuerst die ersten, der Rest beim Scrollen. Früher
+  // entstanden ALLE Blöcke (erst 30, der Rest im Leerlauf): bei ~6.000 Outfits rund 150.000–170.000 DOM-Knoten (je Karte 25–28) – und bei
+  // jedem Scan wieder von vorn. Gewicht eines Spielers = Kopf + seine Karten; ein Block wird nie zerteilt (die Karten-Suche je Spieler
+  // und das Blättern in der Lightbox arbeiten innerhalb eines Blocks). Suche, Filter, Sortierung, Favoriten und alle Zähler oben
+  // arbeiten weiter auf ALLEN Daten – nur das Gezeichnete ist ein Ausschnitt. Der Auf-/Zu-Zustand steht nur im DOM: jeder Block wird
+  // wie bisher bei jedem Zeichnen aufgeklappt gezeichnet, beim Freigeben geht darum nichts verloren, was nicht ohnehin zurückgesetzt würde.
+  const gewicht = i => 1 + entries[i].pairs.length;
+  // Zeichnen ohne neue Ansicht (Scan, Bild gelöscht, Spieler-Stern …): so viele Spieler wie eben, damit die Liste nicht auf den Anfang
+  // zusammenfällt. Bei neuer Suche/Filter/Sortierung (und nach dem Freigeben) beginnt sie wieder oben. Gedeckelt (WHEEL_TIEFE_GEWICHT),
+  // damit ein Zeichnen nach langem Scrollen nicht alles auf einmal baut; "Alle anzeigen" bleibt Sache des Nutzers.
+  const sig = _mbsWheelSearch + '\u0001' + _mbsWheelFilter + '\u0001' + _mbsWheelSort;
+  const bleibt = sig === _wheelListeSig ? _plGezeigt(body) : 0;
+  _wheelListeSig = sig;
+  let mind = 0, tiefe = 0;
+  while (mind < bleibt && mind < entries.length && tiefe < WHEEL_TIEFE_GEWICHT) { tiefe += gewicht(mind); mind++; }
+  _wheelBeobachterLoesen(body);   // alter Platzhalter und alter Bild-Beobachter weg, bevor der Inhalt ersetzt wird
+  _plStart(body, {
+    anzahl: entries.length,
+    name: 'Spielern',
+    gewicht,
+    mindestens: mind,
+    bauen: (von, bis) => entries.slice(von, bis).map(_buildWheelMemberHtml).join(''),
+    nachher: c => _lazyImgBeobachten(c),
+  }, true);
 }
 
 function mbsWheelToggleMember(mn) {
   document.getElementById('wm_' + mn)?.classList.toggle('open');
 }
 
-let _wheelKartenBauer = null; // (mn, outfit, oi) → Karten-HTML; wird von _renderMbsWheelTab gesetzt
-let _wheelFuellToken = 0;     // zählt die Zeichnungen des Wheel-Tabs (Nachfüllen einer älteren bricht ab)
+let _wheelKartenBauer = null; // (mn, outfit, oi) → Karten-HTML; wird von _renderMbsWheelTab gesetzt (bleibt beim Freigeben stehen: klein, und ohne ihn zeichnete ein neues Bild den Tab komplett neu)
+let _wheelListeSig = '';      // Suche|Filter|Sortierung der letzten Zeichnung (gleich → die Liste behält ihre Tiefe)
+const WHEEL_TIEFE_GEWICHT = 1500;   // so viel Gewicht (≈ Karten) behält ein Zeichnen ohne neue Ansicht höchstens vorab bei
+
+// Beobachter der Wheel-Liste trennen (Platzhalter am Listenende + Lazy-Bilder). Der Inhalt bleibt, die Daten ohnehin.
+function _wheelBeobachterLoesen(body) {
+  if (!body) return;
+  _plAbbauen(body);
+  const io = _lazyImgIOs.get(body);
+  if (io) { try { io.disconnect(); } catch (e) {} _lazyImgIOs.delete(body); }
+}
+
+// MBS Wheel: DOM beim Verlassen des Tabs freigeben (bis ~170.000 Knoten bei ~6.000 Outfits). Die DATEN (_mbsWheelData, Favoriten, Bilder,
+// Datenbank) bleiben unberührt; zurück im Tab zeichnet switchTab die Liste neu – wie bei jedem Zeichnen sind alle Blöcke dann
+// aufgeklappt, es steht also kein Zustand nur im DOM. Die Leer-Meldung ("noch keine Outfits", "keine Treffer") bleibt stehen.
+// Aufgerufen von switchTab.
+function _mbsDomFreigeben() {
+  const body = document.getElementById('wheelOutfitBody');
+  if (!body) return;
+  _wheelBeobachterLoesen(body);
+  if (body.querySelector('.os-member-block')) body.innerHTML = '';
+}
 
 // Nach einem neuen Bild nur die Karten austauschen, die dieses Bild zeigen (gleicher Fingerabdruck = gleiches
 // Bild, auch bei anderen Spielern). _renderMbsWheelTab() baut ALLE Karten neu: jedes Bild wird neu angelegt und
@@ -14292,7 +14663,7 @@ function _wheelGenFinish() {
   // Ausgangslage + Pose zurück (einziger Server-Sync des Durchlaufs)
   _wheelOrigZurueck();
   showStatus('🖼 Fertig: ' + was + ' Outfit-Bilder erstellt' + zeit, 'success');
-  _renderMbsWheelTab();
+  if (_activeTab === 'lscg-wheel') _renderMbsWheelTab();   // der Durchlauf läuft auch weiter, wenn man den Tab verlässt
 }
 
 function mbsWheelGenerateStop() {
@@ -14404,7 +14775,7 @@ function _updateWheelTabBadge() {
 const _TAB_ZAEHLER = [
   { id: 'outfit',        name: '👗 Outfit & Profile', anzahl: () => Object.keys(PROFILES).length },
   { id: 'outfit-scan',   name: '🧬 LSCG Outfits',     anzahl: () => Object.values(LSCG_DB).reduce((s, e) => s + (e?.versions?.length || 0), 0) },
-  { id: 'curse',         name: '🔮 Craft & Curse',    anzahl: () => Object.keys(CURSE_DB).length },
+  { id: 'curse',         name: '🔮 Craft & Curse',    anzahl: () => _curseAnzahlGedrosselt() },
   { id: 'outfit-import', name: '📥 Outfit Import',    anzahl: () => (typeof OI_LIST !== 'undefined' && Array.isArray(OI_LIST)) ? OI_LIST.length : 0 },
 ];
 const _tabZaehlerStand = {};
@@ -15062,17 +15433,76 @@ function osSetLockFilter(val) {
       if (v?.code) _osDecodeInfo(v.code, v.fingerprint || (offen[i][0] + '_' + offen[i][1]));
     }
     if (i < offen.length) {
-      const body = document.getElementById('outfitScanBody');
+      // Tab inzwischen verlassen: das Entpacken läuft zu Ende (füllt nur den Zwischenspeicher), aber es wird nichts mehr in den leeren Tab gezeichnet
+      const body = _activeTab === 'outfit-scan' ? document.getElementById('outfitScanBody') : null;
       if (body) body.innerHTML = '<div class="os-empty">🔍 Durchsuche Outfits nach Schlössern… ' + i + ' / ' + offen.length + '</div>';
       setTimeout(schritt, 0);
       return;
     }
-    renderOutfitScanTab();
+    if (_activeTab === 'outfit-scan') renderOutfitScanTab();
   })();
 }
 
-let _osStripIO = null;   // Observer fuer noch leere Spieler-Streifen (renderOutfitScanTab)
-let _osFuellToken = 0;   // zählt die Zeichnungen: ein Hintergrund-Füller einer älteren hört auf
+// LSCG Outfits zeichnet portionsweise (_plStart): Spieler-Blöcke (Hüllen) entstehen beim Scrollen, ihre Karten-Streifen füllt
+// _osStripIO, sobald ein Block in die Nähe kommt (800px), und _osFreiIO leert sie wieder, wenn er weit weg ist (ab 3000px; der
+// Abstand dazwischen verhindert Flackern). Früher füllte ein Hintergrund-Füller im Leerlauf ALLE 17.000 Karten (~500.000 Knoten,
+// fast volle CPU) – der ist ersatzlos weg. An den DATEN ändert sich nichts, nur daran, was gerade im DOM steht.
+let _osStripIO = null;   // Füll-Beobachter (renderOutfitScanTab)
+let _osFreiIO = null;    // Freigabe-Beobachter (renderOutfitScanTab)
+let _osGezeichnet = null; // Set: alle Spieler der aktuellen Zeichnung (im DOM oder noch in einer späteren Portion)
+function _osBeobachterTrennen() {
+  if (_osStripIO) { try { _osStripIO.disconnect(); } catch (e) {} _osStripIO = null; }
+  if (_osFreiIO) { try { _osFreiIO.disconnect(); } catch (e) {} _osFreiIO = null; }
+}
+// Scroll-Wurzel für die Beobachter: der Body selbst, wenn er scrollt (overflow-y auto/scroll), sonst null (Fenster)
+function _osScrollWurzel(body) {
+  try {
+    const o = getComputedStyle(body).overflowY;
+    if (o === 'auto' || o === 'scroll') return body;
+  } catch (e) {}
+  return null;
+}
+// Leeren Streifen mit den Karten seines Spielers füllen. true = gefüllt (danach Lazy-Bilder beobachten).
+function _osStreifenFuellen(strip) {
+  if (!strip || !strip.hasAttribute('data-os-lazy') || !_osKartenBauer) return false;
+  const mk = strip.getAttribute('data-os-lazy');
+  strip.removeAttribute('data-os-lazy');
+  strip.innerHTML = _osKartenBauer(mk);
+  return true;
+}
+// Darf der Streifen dieses Spielers geleert werden? Nicht, solange die Lightbox ihn zeigt (Blättern liest die Karten) oder
+// gerade ein Bild von ihm aufgenommen wird. (Die Warteschlange zählt nicht: in einer Serie stünde sonst fast jeder drin.)
+function _osDarfLeeren(mk) {
+  mk = String(mk);
+  if (_osLightboxMk != null && String(_osLightboxMk) === mk) return false;
+  for (const k in _pendingOsCapture) { const e = _pendingOsCapture[k]; if (e && String(e.mk) === mk) return false; }
+  return true;
+}
+// Gefüllten Streifen eines weit entfernten Blocks wieder leeren; die Platzhalterhöhe (--os-strip-h) hält die Stelle.
+// Nie einen noch leeren Streifen (data-os-lazy). Verloren geht nur die waagerechte Scrollposition des Streifens.
+function _osStreifenLeeren(block, body) {
+  const strip = block && block.querySelector ? block.querySelector('.os-strip') : null;
+  if (!strip || strip.hasAttribute('data-os-lazy')) return false;
+  const mk = String(block.id || '').slice(4);   // id = 'osm_' + mk
+  if (!mk || !_osDarfLeeren(mk)) return false;
+  const io = _lazyImgIOs.get(body);
+  if (io) strip.querySelectorAll('img').forEach(function(i) { try { io.unobserve(i); } catch (e) {} });
+  strip.innerHTML = '';
+  strip.setAttribute('data-os-lazy', mk);
+  return true;
+}
+// LSCG Outfits: DOM beim Verlassen des Tabs freigeben (Aufruf durch switchTab). Die DATEN bleiben unberührt; beim Zurückkommen
+// zeichnet switchTab neu. Verloren geht nur, was allein im DOM stand: zugeklappte Spieler und die Scrollposition.
+function _osDomFreigeben() {
+  _osBeobachterTrennen();
+  _osGezeichnet = null;
+  const body = document.getElementById('outfitScanBody');
+  if (!body) return;
+  _plAbbauen(body);
+  const io = _lazyImgIOs.get(body);
+  if (io) { try { io.disconnect(); } catch (e) {} _lazyImgIOs.delete(body); }
+  body.innerHTML = '';
+}
 // Nächster freier Moment des Browsers (Leerlauf); ohne requestIdleCallback ein kurzer Timer
 function _naechsterLeerlauf(fn) {
   try {
@@ -15094,7 +15524,9 @@ function _osBildAktualisieren(storeKey) {
   const versions = LSCG_DB[mk]?.versions;
   if (!Array.isArray(versions)) return false;
   const block = document.getElementById('osm_' + mk);
-  if (!block) return false;                                   // Spieler (noch) nicht gezeichnet
+  // Kein Block: gehört der Spieler zur Liste, steht er nur noch nicht im DOM (spätere Portion) und entsteht dann gleich mit dem
+  // Bild → nichts zu tun (sonst zeichnete jedes Bild einer Serie alles neu). Gehört er nicht dazu → komplett neu (wie bisher).
+  if (!block) return !!(_osGezeichnet && _osGezeichnet.has(mk));
   if (block.querySelector('.os-strip[data-os-lazy]')) return true; // Streifen noch leer: Karten entstehen später mit dem Bild
   const karten = Array.from(block.querySelectorAll('.os-card[data-vidx]'));
   for (let idx = 0; idx < versions.length; idx++) {
@@ -15113,6 +15545,12 @@ function _osBildAktualisieren(storeKey) {
 function renderOutfitScanTab() {
   const body = document.getElementById('outfitScanBody');
   if (!body) return;
+  // Vorige Zeichnung abbauen. Wie viele Spieler sie schon zeigte, wird gemerkt: ein Neuzeichnen (Scan, Bild, Filter) zeigt
+  // mindestens wieder so viele, damit die Liste nicht schrumpft und die Scrollposition nicht springt.
+  const vorherGezeigt = _plGezeigt(body);
+  _osBeobachterTrennen();
+  _plAbbauen(body);
+  _osGezeichnet = null;
 
   const searchEl = document.getElementById('osSearchInput');
   if (searchEl && document.activeElement !== searchEl) searchEl.value = _osSearchQuery;
@@ -15272,53 +15710,58 @@ function renderOutfitScanTab() {
       + '</div>';
   }
 
-  // Alle Kopfzeilen sofort (kleine Strings), Karten nur fuer die ersten
-  // SOFORT Spieler; der Rest wird befuellt, sobald ein Block sich dem
-  // Sichtbereich naehert. Vorher: alle Karten aller Spieler auf einmal →
-  // zehntausende DOM-Knoten und jedes Bild dekodiert.
+  // Spieler-Blöcke portionsweise (_plStart): Karten nur für die ersten SOFORT Spieler, die übrigen Streifen bleiben leer
+  // (Platzhalterhöhe) und füllen sich erst, wenn ihr Block in die Nähe des Sichtbereichs kommt (_osStripIO); weit weg geleert
+  // werden sie wieder (_osFreiIO). Filter, Suche, Sortierung und Zähler oben arbeiten weiter auf ALLEN Spielern.
   const SOFORT = 8;
   try {
-    if (_osStripIO) { _osStripIO.disconnect(); _osStripIO = null; }
-    _osFuellToken++;   // ein noch laufender Hintergrund-Füller der vorigen Zeichnung hört auf
-    body.innerHTML = members.map(function(mk, i) { return _buildMemberHtml(mk, i >= SOFORT); }).join('');
-    _lazyImgBeobachten(body, true);
+    _osGezeichnet = new Set(members);
+    let fuellIO = null, freiIO = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      // #outfitScanBody scrollt selbst (.os-body: overflow-y auto). Ohne root wirkte rootMargin nur am Fenster, der Body schnitte
+      // vorher ab – beide Abstände wären ~0 (Flackern). Scrollt dagegen die Seite, bleibt root null.
+      const wurzel = _osScrollWurzel(body);
+      // Nach dem Füllen NICHT unobserve: beim Zurückscrollen füllt sich ein geleerter Streifen wieder
+      fuellIO = _osStripIO = new IntersectionObserver(function(entries) {
+        let neu = false;
+        for (const e of entries) {
+          if (e.isIntersecting && _osStreifenFuellen(e.target.querySelector('.os-strip[data-os-lazy]'))) neu = true;
+        }
+        if (neu) _lazyImgBeobachten(body);
+      }, { root: wurzel, rootMargin: '800px 0px' });
+      freiIO = _osFreiIO = new IntersectionObserver(function(entries) {
+        for (const e of entries) if (!e.isIntersecting) _osStreifenLeeren(e.target, body);
+      }, { root: wurzel, rootMargin: '3000px 0px' });
+    }
+    let neueMks = [];        // Spieler der zuletzt eingefügten Portion (für nachher)
+    let ersteRunde = true;
+    _plStart(body, {
+      anzahl: members.length,
+      name: 'Spielern',
+      mindestens: Math.min(vorherGezeigt, OS_MAX_VORAB),
+      bauen: function(von, bis) {
+        neueMks = members.slice(von, bis);
+        return neueMks.map(function(mk, j) { return _buildMemberHtml(mk, von + j >= SOFORT); }).join('');
+      },
+      nachher: function() {
+        const mks = neueMks; neueMks = [];
+        if (fuellIO) {
+          // Alle neuen Blöcke beobachten – auch die sofort gefüllten: auch sie werden weit weg geleert und wieder gefüllt
+          for (const mk of mks) {
+            const b = document.getElementById('osm_' + mk);
+            if (b) { fuellIO.observe(b); freiIO.observe(b); }
+          }
+        } else {
+          // Ohne IntersectionObserver (alte Umgebungen, Tests) wie früher alles sofort füllen
+          body.querySelectorAll('.os-strip[data-os-lazy]').forEach(_osStreifenFuellen);
+        }
+        _lazyImgBeobachten(body, ersteRunde);   // erste Runde: alten Bild-Beobachter trennen (hält sonst abgehängte Bilder fest)
+        ersteRunde = false;
+      },
+    }, true);
     // Platzhalterhoehe = echte Streifenhoehe, damit beim Befuellen nichts springt
     const echt = body.querySelector('.os-strip:not([data-os-lazy])');
     if (echt && echt.offsetHeight) body.style.setProperty('--os-strip-h', echt.offsetHeight + 'px');
-    const lazyStrips = body.querySelectorAll('.os-strip[data-os-lazy]');
-    if (lazyStrips.length) {
-      const fuellen = function(strip) {
-        if (!strip.hasAttribute('data-os-lazy')) return;          // schon befüllt (Sichtkontakt oder Hintergrund)
-        const mk = strip.getAttribute('data-os-lazy');
-        strip.removeAttribute('data-os-lazy');
-        strip.innerHTML = _buildCardsHtml(mk);
-        _lazyImgBeobachten(body);
-      };
-      // Die übrigen Spieler füllen sich im Hintergrund, sobald der Browser Luft hat – lange bevor man hinscrollt. So
-      // sieht man beim Scrollen keine leeren Streifen mehr (vorher nur beim Näherkommen). Ein neues Zeichnen bricht ab.
-      const token = ++_osFuellToken;
-      const offene = Array.from(lazyStrips);
-      let naechster = 0;
-      const hintergrund = function() {
-        if (token !== _osFuellToken) return;
-        const t0 = Date.now();
-        while (naechster < offene.length && Date.now() - t0 < 10) fuellen(offene[naechster++]);   // je Runde höchstens ~10 ms
-        if (naechster < offene.length) _naechsterLeerlauf(hintergrund);
-      };
-      _naechsterLeerlauf(hintergrund);
-      if (typeof IntersectionObserver === 'undefined') { lazyStrips.forEach(fuellen); }
-      else {
-        const io = _osStripIO = new IntersectionObserver(function(entries) {
-          for (const e of entries) {
-            if (!e.isIntersecting) continue;
-            io.unobserve(e.target);
-            const strip = e.target.querySelector('.os-strip[data-os-lazy]');
-            if (strip) fuellen(strip);
-          }
-        }, { rootMargin: '800px 0px' });
-        lazyStrips.forEach(function(s) { io.observe(s.closest('.os-member-block')); });
-      }
-    }
   } catch(err) {
     console.error('[BCU] renderOutfitScanTab error:', err);
     body.innerHTML = '<div class="os-empty" style="color:#fb7185">⚠ Render-Fehler: ' + err.message + '</div>';
