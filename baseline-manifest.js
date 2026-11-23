@@ -11,10 +11,10 @@ const BASELINE_MANIFEST = {
   ],
   "identifierPattern": "\\b(Inventory|Character|ChatRoom|Server|Asset|Player|Dialog|Common|Item|Lock|Wardrobe|Pose|Skill|Reputation|Online|Chat)[A-Z]\\w+",
   "counts": {
-    "identifiers": 106,
-    "function": 29,
+    "identifiers": 109,
+    "function": 30,
     "assetGroup": 34,
-    "unknown": 43
+    "unknown": 45
   },
   "identifiers": [
     {
@@ -92,6 +92,20 @@ const BASELINE_MANIFEST = {
     {
       "name": "CharacterDelete",
       "kind": "function",
+      "files": [
+        "loader.js"
+      ]
+    },
+    {
+      "name": "CharacterDeleteAllOnline",
+      "kind": "unknown",
+      "files": [
+        "loader.js"
+      ]
+    },
+    {
+      "name": "CharacterID",
+      "kind": "unknown",
       "files": [
         "loader.js"
       ]
@@ -222,7 +236,7 @@ const BASELINE_MANIFEST = {
     },
     {
       "name": "ChatRoomLeave",
-      "kind": "unknown",
+      "kind": "function",
       "files": [
         "loader.js"
       ]
@@ -301,6 +315,13 @@ const BASELINE_MANIFEST = {
     },
     {
       "name": "ChatTags",
+      "kind": "unknown",
+      "files": [
+        "loader.js"
+      ]
+    },
+    {
+      "name": "CommonDraw",
       "kind": "unknown",
       "files": [
         "loader.js"

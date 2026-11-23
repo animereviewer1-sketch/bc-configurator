@@ -3230,6 +3230,45 @@ window.CurseScanner = (() => {
     try { ref.postMessage({ app: APP, type: 'GAME_STATE', game: st }, ALLOWED_ORIGIN); } catch (e) {}
   }, 1000);
 
+  // ── Online-Zwischenspeicher von BC begrenzen ───────────────────────────────
+  // BC behält die Charaktere von Spielern, die man in Räumen getroffen hat, als Zwischenspeicher: ChatRoomLeave() leert ihn nur mit
+  // clearCharacters=true (CharacterDeleteAllOnline). In langen Sitzungen wuchs er so auf ~40 Charaktere mit je zwei Canvases (gemessen:
+  // rund 475 MB, die erst eine Garbage Collection wieder frei gab). Alle 60 s bleiben jetzt nur die zuletzt geladenen N außerhalb des Raums
+  // stehen (Standard 10); ältere löscht BCs eigenes CharacterDelete – dasselbe, was BC beim Verlassen der Raumsuche selbst tut. BC lädt einen
+  // Spieler beim nächsten Raumbeitritt ohnehin neu vom Server. Zusätzlich lassen wir die Canvas-Verweise der gelöschten Charaktere los
+  // (CommonDraw legt sie bei Bedarf neu an: `if (C.Canvas == null)`), damit der Speicher auch frei wird, wenn ein Mod die Figur noch hält.
+  // Nie angefasst: man selbst, Charaktere im Raum, der Dialog-Partner, NPCs, die Hilfsfiguren des Tools (bcu-bild-…).
+  // Abschalten: window.__BCK_CHAR_CACHE_MAX = -1  (oder eine andere Zahl für das Limit). Nur Laufzeit-Speicher – nichts davon wird gespeichert.
+  function _bckOnlineCacheBegrenzen(behalten) {
+    const max = Number.isFinite(behalten) ? behalten : (Number.isFinite(window.__BCK_CHAR_CACHE_MAX) ? window.__BCK_CHAR_CACHE_MAX : 10);
+    const res = { entfernt: 0, behalten: 0, uebersprungen: '' };
+    if (max < 0) { res.uebersprungen = 'aus'; return res; }
+    try {
+      if (typeof Character === 'undefined' || !Array.isArray(Character) || typeof CharacterDelete !== 'function') { res.uebersprungen = 'kein Spiel'; return res; }
+      const imRaum = (typeof ChatRoomCharacter !== 'undefined' && Array.isArray(ChatRoomCharacter)) ? ChatRoomCharacter : [];
+      const selbst = (typeof Player !== 'undefined') ? Player : null;
+      const dialog = (typeof CurrentCharacter !== 'undefined') ? CurrentCharacter : null;
+      const kandidaten = Character.filter(function (c) {
+        if (!c || c === selbst || c === dialog || imRaum.indexOf(c) >= 0) return false;
+        const an = typeof c.AccountName === 'string' ? c.AccountName : '';
+        if (an.indexOf('Online-') !== 0) return false;   // nur der Online-Zwischenspeicher (keine NPCs, keine Hilfsfiguren)
+        if (an.indexOf('bcu-bild-') >= 0 || String(c.CharacterID || '').indexOf('bcu-bild-') === 0) return false;   // unsere eigenen Bild-Figuren
+        return true;
+      });
+      res.behalten = Math.min(kandidaten.length, max);
+      const weg = kandidaten.slice(0, Math.max(0, kandidaten.length - max));   // älteste zuerst: die Charakterliste steht in Ladereihenfolge
+      weg.forEach(function (c) {
+        try { CharacterDelete(c); res.entfernt++; } catch (e) { return; }
+        try { c.Canvas = null; c.CanvasBlink = null; } catch (e) {}
+      });
+    } catch (e) { BCK.warn('[CharCache] Begrenzen fehlgeschlagen:', e && e.message); res.uebersprungen = 'Fehler'; }
+    if (res.entfernt) BCK.info('[CharCache] ' + res.entfernt + ' alte Online-Charaktere freigegeben (behalten: ' + res.behalten + ')');
+    return res;
+  }
+  window.__BCK_charCacheBegrenzen = _bckOnlineCacheBegrenzen;   // Test-Seam und für die Konsole
+  if (window.__BCK_charCacheTimer) clearInterval(window.__BCK_charCacheTimer);
+  window.__BCK_charCacheTimer = setInterval(function () { _bckOnlineCacheBegrenzen(); }, 60000);
+
   // ── Popup öffnen / fokussieren ─────────────────────────
   if (window.__BCK_WIN__ && !window.__BCK_WIN__.closed) {
     window.__BCK_WIN__.focus();
