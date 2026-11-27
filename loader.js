@@ -2170,7 +2170,9 @@ window.CurseScanner = (() => {
     const SM_WARN_PRO_SEK = 10;     // ab so vielen Sendungen in 1 s eine Konsolen-Warnung
     const SM_LAUF_MS      = 30000;  // so viel Ablauf vor einer Trennung wird festgehalten
     const SM_KETTE_MAX    = 40;     // so viele verschiedene Dateien der Aufrufer-Kette werden gemerkt
-                                    // (jeder Mod, der ServerSend hakt, steht als Durchgang davor)
+    const SM_STACK_MAX    = 600;    // so viele Stack-Zeilen werden gelesen – vor dem Absender belegt jeder Mod, der
+                                    // ServerSend hakt, rund 3 (bei etwa 55 Hooks reichten 150 nicht bis zu ihm)
+    const SM_MARKE_PRIO   = 1000000; // Anfang der Hook-Kette, noch vor der Sync-Sperre des Tools (100000)
     const SM_ZEITEN_MAX   = 600;
     const SM_DUP_MS       = 10000;  // "identische Wiederholung" = gleicher Inhalt wie die vorige gleicher Art innerhalb so vieler ms
     // Sendungen, die oft unverändert wiederholt werden – nur hier wird der Inhalt verglichen
@@ -2203,15 +2205,22 @@ window.CurseScanner = (() => {
     // Aufrufer-Kette aus dem Stack (nächster Aufrufer zuerst). Erst hinter dem
     // Hook-Frame beginnt der echte Aufrufer – davor liegen _smKette/_smErfassen/
     // Hook, alles loader.js und für den Bericht wertlos.
+    // direkt = die Marke wurde gefunden, die Kette beginnt also beim Absender.
     const _smKette = function () {
       let stack = '';
       const alt = Error.stackTraceLimit;
-      try { Error.stackTraceLimit = 150; stack = String(new Error().stack || ''); } catch (e) {}
+      try { Error.stackTraceLimit = SM_STACK_MAX; stack = String(new Error().stack || ''); } catch (e) {}
       try { Error.stackTraceLimit = alt; } catch (e) {}
-      const zeilen = stack.split('\n').slice(1);
+      let zeilen = stack.split('\n').slice(1);
       const ab = zeilen.findIndex(function (z) { return z.indexOf('BCK_SendMonHook') >= 0; });
+      zeilen = zeilen.slice(ab + 1);
+      // BCK_SendMonTopHook läuft vor den anderen Hooks: erst dahinter steht der echte Aufrufer. Ohne diese Marke
+      // müsste _smWrapper die Durchgangs-Dateien nach Namen ausblenden – ein Mod, der hakt UND selbst sendet,
+      // verschwände mit. Fehlt sie im Stack (ein Hook reicht erst später weiter), zählt die ganze Kette.
+      const marke = zeilen.findIndex(function (z) { return z.indexOf('BCK_SendMonTopHook') >= 0; });
+      if (marke >= 0) zeilen = zeilen.slice(marke + 1);
       const kette = [];
-      for (const zeile of zeilen.slice(ab + 1)) {
+      for (const zeile of zeilen) {
         if (zeile.indexOf('BCK_SendMon') >= 0) continue;   // auch ein älterer Monitor im selben Tab
         if (zeile.indexOf('BCU_Sperre') >= 0) continue;     // Hook der Sync-Sperre des Tools: Durchgang, kein Absender
         const name = _smLabel(zeile);
@@ -2219,7 +2228,7 @@ window.CurseScanner = (() => {
         if (kette[kette.length - 1] !== name) kette.push(name);
         if (kette.length >= SM_KETTE_MAX) break;
       }
-      return kette;
+      return { kette, direkt: marke >= 0 };
     };
 
     // Unterart ohne Inhalte: Chat-Typ (Hidden zusätzlich mit dem Namen des Mods,
@@ -2252,8 +2261,10 @@ window.CurseScanner = (() => {
     // Wrapper = Dateien, die bei fast jeder Sendung ganz vorn stehen (ein Mod, der
     // ServerSend umhüllt, z. B. KikiLink/FUSAM, oder ein Hook in loader.js) – sie
     // verdecken sonst den echten Absender. Eingespielter Tool-Code wird nie ausgeblendet.
+    // Nur für Ketten ohne Marke: bei "direkt" steht vorn schon der Absender, und ein
+    // Mod, der fast alles allein sendet, darf nicht als Durchgang verschwinden.
     const _smWrapper = function (liste) {
-      const sends = liste.filter(function (e) { return e.k === 'send' && e.kette && e.kette.length; });
+      const sends = liste.filter(function (e) { return e.k === 'send' && !e.direkt && e.kette && e.kette.length; });
       const w = [];
       if (sends.length < 10) return w;
       for (let runde = 0; runde < 40; runde++) {
@@ -2271,7 +2282,7 @@ window.CurseScanner = (() => {
     };
     const _smAnzeige = function (e, w) {
       if (e.k !== 'send') return e;
-      const rest = e.kette.filter(function (l) { return w.indexOf(l) < 0; });
+      const rest = e.direkt ? e.kette : e.kette.filter(function (l) { return w.indexOf(l) < 0; });
       return {
         t: e.t, k: 'send', typ: e.typ, sub: e.sub, screen: e.screen, tool: e.tool, dup: !!e.dup, aufnahme: !!e.aufnahme,
         quelle: rest.slice(0, 3).join(' ← ') || (e.kette.length ? '(nur Wrapper)' : '?'),
@@ -2315,10 +2326,10 @@ window.CurseScanner = (() => {
 
     const _smErfassen = function (typ, data) {
       const t = Date.now();
-      const kette = _smKette();
+      const { kette, direkt } = _smKette();
       const sub = _smSub(typ, data);
       const e = {
-        t, k: 'send', typ: String(typ), sub, kette, tool: _smIstTool(kette),
+        t, k: 'send', typ: String(typ), sub, kette, direkt, tool: _smIstTool(kette),
         aufnahme: window.__BCU_sperreBis > t,   // gesendet, während das Tool gerade ein Bild/Test-Outfit aufnahm
         dup: _smDuplikat(String(typ), sub, data, t),
         screen: typeof CurrentScreen === 'string' ? CurrentScreen : '',
@@ -2452,6 +2463,12 @@ window.CurseScanner = (() => {
           try { _smErfassen(args[0], args[1]); } catch (e) {}
           return next(args);
         });
+        // Tut nichts – ihr Name im Stack markiert für _smKette den Anfang der Hook-Kette
+        try {
+          mod.hookFunction('ServerSend', SM_MARKE_PRIO, function BCK_SendMonTopHook(args, next) { return next(args); });
+        } catch (e) {
+          BCK.warn('[SendMonitor] Marke nicht hakbar:', e.message);
+        }
         // ServerDisconnect(grund): der Grund (z. B. "ErrorRateLimited") steht schon im ersten Aufruf,
         // noch bevor BC den Socket schließt
         try {

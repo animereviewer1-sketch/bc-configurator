@@ -479,6 +479,58 @@ describe('Sende-Monitor (Loader): Aufrufer-Erkennung', () => {
     expect(Object.keys(snap.nachQuelle).map((k) => k.split(' ← ')[0]).sort()).toEqual(['ChatRoom.js', 'DOGS.js', 'LSCG.js']);
     expect(JSON.stringify(snap.nachQuelle)).not.toContain('KikiLink');
   });
+
+  it('bei 55 Hooks (über 150 Stack-Zeilen) steht der echte Absender da – auch wenn sein Mod selbst in der Kette hängt', () => {
+    const b = bootLoader();
+    const marke = b.hooks.find((h) => h.mod === 'BCK_SendMonitorV2' && h.fn === 'ServerSend' && h.prio > 0);
+    b.sb.ctx.__ende = b.hook.cb;
+    b.sb.ctx.__oben = marke ? marke.cb : null;
+    const datei = (name, code) => vm.runInContext(code, b.sb.ctx, { filename: 'https://x.test/' + name });
+    // wie im echten Tab: vor jedem Hook zwei ModSDK-Frames; die Hooks mit der höchsten Priorität stehen außen
+    datei('bcmodsdk.min.js', `
+      function sdkA(ziel, typ){ sdkB(ziel, typ); }
+      function sdkB(ziel, typ){ ziel(typ); }
+      function ende(typ){ __ende([typ, {}], function(){}); }
+      function serverSend(typ){
+        var los = function(){ sdkA(hk54, typ); };
+        if (__oben) __oben([typ, {}], los); else los();
+      }`);
+    for (let k = 0; k < 55; k++) {
+      const name = k === 20 ? 'wce.js' : k % 10 === 5 ? 'bundle.js' : 'mod' + k + '.js';
+      datei(name, 'function hk' + k + '(typ){ sdkA(' + (k ? 'hk' + (k - 1) : 'ende') + ', typ); }');
+    }
+    datei('Character.js', 'function CharacterSetX(){ serverSend("ChatRoomCharacterExpressionUpdate"); }');
+    datei('wce.js', 'function wceMimik(){ CharacterSetX(); } function wceSpeichern(){ serverSend("AccountUpdate"); }');
+    datei('ChatRoom.js', 'function ChatRoomStatusX(){ serverSend("ChatRoomChat"); }');
+    for (let i = 0; i < 15; i++) datei('start.js', ['wceMimik', 'wceSpeichern', 'ChatRoomStatusX'][i % 3] + '();');
+
+    const quellen = b.sb.ctx.__BCK_sendMonSnapshot().ring.map((e) => e.quelle.split(' ← ').slice(0, 2).join(' ← '));
+    expect(quellen.slice(0, 3)).toEqual(['Character.js ← wce.js', 'wce.js ← start.js', 'ChatRoom.js ← start.js']);
+  });
+
+  it('mit Marke wird auch ein Mod, der fast alles allein sendet, nicht als Durchgang ausgeblendet', () => {
+    const b = bootLoader();
+    const marke = b.hooks.find((h) => h.mod === 'BCK_SendMonitorV2' && h.fn === 'ServerSend' && h.prio > 0);
+    b.sb.ctx.__ende = b.hook.cb;
+    b.sb.ctx.__oben = marke.cb;
+    vm.runInContext('function serverSend(typ){ __oben([typ, {}], function(){ __ende([typ, {}], function(){}); }); }', b.sb.ctx, { filename: 'https://x.test/bcmodsdk.min.js' });
+    vm.runInContext('function spammen(){ serverSend("ChatRoomChat"); }', b.sb.ctx, { filename: 'https://x.test/spam.js' });
+    for (let i = 0; i < 12; i++) vm.runInContext('spammen();', b.sb.ctx, { filename: 'https://x.test/start.js' });
+    const snap = b.sb.ctx.__BCK_sendMonSnapshot();
+    expect(snap.wrapper).toEqual([]);
+    expect(snap.ring.map((e) => e.quelle.split(' ← ')[0])).toEqual(Array(12).fill('spam.js'));
+  });
+
+  it('der Markierungs-Hook am Anfang der Kette reicht nur durch', () => {
+    const { hooks } = bootLoader();
+    const marke = hooks.find((h) => h.mod === 'BCK_SendMonitorV2' && h.fn === 'ServerSend' && h.prio > 0);
+    expect(marke.prio).toBeGreaterThan(100000);   // außerhalb der Sync-Sperre
+    expect(marke.cb.name).toBe('BCK_SendMonTopHook');
+    const args = ['ChatRoomChat', {}];
+    const next = vi.fn(() => 'weiter');
+    expect(marke.cb(args, next)).toBe('weiter');
+    expect(next).toHaveBeenCalledWith(args);
+  });
 });
 
 // ── Tool-Seite ────────────────────────────────────────────────────────────
