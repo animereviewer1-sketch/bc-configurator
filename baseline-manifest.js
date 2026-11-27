@@ -11,10 +11,10 @@ const BASELINE_MANIFEST = {
   ],
   "identifierPattern": "\\b(Inventory|Character|ChatRoom|Server|Asset|Player|Dialog|Common|Item|Lock|Wardrobe|Pose|Skill|Reputation|Online|Chat)[A-Z]\\w+",
   "counts": {
-    "identifiers": 109,
-    "function": 30,
+    "identifiers": 110,
+    "function": 32,
     "assetGroup": 34,
-    "unknown": 45
+    "unknown": 44
   },
   "identifiers": [
     {
@@ -44,6 +44,7 @@ const BASELINE_MANIFEST = {
       "name": "AssetGroup",
       "kind": "unknown",
       "files": [
+        "items.js",
         "loader.js"
       ]
     },
@@ -142,6 +143,13 @@ const BASELINE_MANIFEST = {
       ]
     },
     {
+      "name": "CharacterSetFacialExpression",
+      "kind": "function",
+      "files": [
+        "items.js"
+      ]
+    },
+    {
       "name": "CharacterUpdate",
       "kind": "unknown",
       "files": [
@@ -160,6 +168,7 @@ const BASELINE_MANIFEST = {
       "kind": "unknown",
       "files": [
         "bot-engine.js",
+        "items.js",
         "loader.js"
       ]
     },
@@ -181,7 +190,7 @@ const BASELINE_MANIFEST = {
     },
     {
       "name": "ChatRoomCharacterExpressionUpdate",
-      "kind": "unknown",
+      "kind": "function",
       "files": [
         "items.js",
         "loader.js"

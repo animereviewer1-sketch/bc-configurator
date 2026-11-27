@@ -3337,6 +3337,13 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
     <button class="btn btn-neutral" id="curseSafewordBtn" onclick="curseSafewordItem()" title="Führt /safeworditem im BC-Chat aus – sofort, ohne Rückfrage" style="white-space:nowrap">🚫 Safewort</button>
     <button class="btn btn-neutral" id="curseTestBtn" onclick="curseTestToggle()" title="Alle gecurseden Items (ohne Outfit-Tag) der Reihe nach alle 10s anlegen">🎭 Curse-Test</button>
     <div class="btn-sep"></div>
+    <div class="dauer-emote">
+      <label class="dauer-emote-regler">Dauer-Emote
+        <button type="button" class="nv-switch" id="dauerEmoteSchalter" role="switch" aria-checked="false" onclick="dauerEmoteUmschalten()"></button>
+      </label>
+      <select class="slot-select" id="dauerEmoteSelect" aria-label="Emote auswählen" title="Symbol über dem Kopf, das dauerhaft an bleiben soll" onchange="dauerEmoteWaehlen(this.value)" onfocus="dauerEmoteAuswahlFokus()"></select>
+    </div>
+    <div class="btn-sep"></div>
     <button class="btn btn-danger" onclick="clearAllOutfitFlags()" title="Alle Outfit-Tags von allen Items entfernen – zum Neu-Anfangen">🗑️ Outfit-Tags leeren</button>
     <button class="btn btn-danger" onclick="curseClear()" title="Alle gespeicherten Einträge löschen">🗑️ Leeren</button>
     <div class="curse-stats">

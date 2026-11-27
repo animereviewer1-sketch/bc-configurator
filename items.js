@@ -7180,6 +7180,193 @@ function curseSafewordItem() {
   showStatus('🛟 Safewort gesendet: /safeworditem', 'success');
 }
 
+// ── Dauer-Emote (Craft & Curse, obere Leiste) ─────────────────────────────
+// Hält ein Symbol über dem Kopf (Gruppe „Emoticon“) dauerhaft an: Im Spiel-Tab läuft ein kleiner Wächter (alle 800 ms), der es neu setzt,
+// sobald BC, ein Item oder ein Mod es wegnimmt oder überschreibt. Die Wahl bleibt gespeichert und wird nach jedem Verbinden neu gesetzt –
+// erst nach der Spieler-Prüfung, und der Wächter gilt nur für den Account, bei dem er gestartet ist.
+//  - Während einer Aufnahme (Sync-Sperre bzw. laufende Bilderserie) tut er nichts: dort gehört kein Symbol ins Bild.
+//  - Jede Korrektur geht an den Server: höchstens alle 2 s, nach 5 in einer Minute nur noch alle 15 s (sonst ErrorRateLimited).
+const DAUEREMOTE_KEY = 'BC_DauerEmote_v1';   // localStorage { an, emote, liste, raus } – raus: Entfernen steht noch aus
+
+function _dauerEmoteName(n) { return typeof n === 'string' && n.length > 0 && n.length <= 60 ? n : ''; }
+function dauerEmoteLesen() {
+  try {
+    const v = JSON.parse(localStorage.getItem(DAUEREMOTE_KEY) || 'null');
+    if (v && typeof v === 'object') {
+      const emote = _dauerEmoteName(v.emote);
+      const an = v.an === true && !!emote;
+      return { an, emote, liste: Array.isArray(v.liste) ? v.liste.filter(_dauerEmoteName) : [], raus: !an && v.raus === true };
+    }
+  } catch (e) {}
+  return { an: false, emote: '', liste: [], raus: false };
+}
+function _dauerEmoteSpeichern(d) {
+  try { localStorage.setItem(DAUEREMOTE_KEY, JSON.stringify(d)); }
+  catch (e) { showStatus('⚠️ Dauer-Emote konnte nicht gespeichert werden: ' + e.message, 'error'); }
+}
+// Vorschlag, solange nichts gewählt ist: das Schloss, sonst der erste Eintrag
+function _dauerEmoteVorschlag(namen) { return namen.find(n => n.toLowerCase().includes('lock')) || namen[0] || ''; }
+// Alle Symbole, die BC selbst mitbringt (aus einem Spiel-Scan) – so ist die Auswahl auch ohne Verbindung vollständig.
+// Neue und Mod-Symbole meldet das Spiel beim Verbinden (liste); sie stehen dann dahinter.
+const DAUEREMOTE_STANDARD = {
+  Afk: 'Abwesend', Brb: 'Gleich zurück', SOS: 'SOS', Whisper: 'Flüstern', Sleep: 'Schlafen', Hearts: 'Herzen', Tear: 'Träne',
+  Hearing: 'Zuhören', Confusion: 'Verwirrt', Exclamation: 'Ausrufezeichen', Annoyed: 'Genervt', Read: 'Lesen', RaisedHand: 'Hand heben',
+  Spectator: 'Zuschauen', ThumbsDown: 'Daumen runter', ThumbsUp: 'Daumen hoch', LoveRope: 'Liebe: Seil', LoveGag: 'Liebe: Knebel',
+  LoveLock: 'Liebe: Schloss', Wardrobe: 'Kleiderschrank', Gaming: 'Zocken', Work: 'Arbeit', Shopping: 'Einkaufen', Coffee: 'Kaffee',
+  Fork: 'Essen', Music: 'Musik', Car: 'Auto', Hanger: 'Kleiderbügel', Call: 'Anruf', Lightbulb: 'Idee', Warning: 'Warnung',
+  BrokenHeart: 'Gebrochenes Herz', Drawing: 'Zeichnen', Coding: 'Programmieren', TV: 'Fernsehen', Bathing: 'Baden',
+};
+function _dauerEmoteAlle(d) { return [...new Set([...Object.keys(DAUEREMOTE_STANDARD), ...d.liste, d.emote].filter(Boolean))]; }
+function _dauerEmoteText(n) {
+  return Object.prototype.hasOwnProperty.call(DAUEREMOTE_STANDARD, n) ? DAUEREMOTE_STANDARD[n] + ' (' + n + ')' : n;
+}
+
+// Im Spiel-Tab: die Gruppe mit dem Symbol über dem Kopf
+const _DAUEREMOTE_GRUPPE = 'function _gruppe(){try{return AssetGroup.find(function(g){'
+  + 'return g.Family===Player.AssetFamily&&String(g.Name).toLowerCase().indexOf("emot")>=0;})||null;}catch(e){return null;}}';
+
+function _dauerEmoteCode(emote) {
+  return '(function(){'
+    + 'var W=' + JSON.stringify(String(emote)) + ';'
+    + 'if(window.__BCU_emoteTimer)clearInterval(window.__BCU_emoteTimer);'
+    // ein von Hand in der Konsole gestartetes Wächter-Skript würde dagegenhalten
+    + 'if(window._lockEmoteWatcher){clearInterval(window._lockEmoteWatcher);delete window._lockEmoteWatcher;}'
+    + _DAUEREMOTE_GRUPPE
+    + 'window.__BCU_emoteWunsch=W;'
+    + 'var _wer=null,_zuletzt=0,_korr=[],_gen=window.__BCU_captureGen,_aufnahme=0,_gewarnt=false;'
+    + 'function _hat(n){var i=InventoryGet(Player,n);return !!(i&&i.Property&&i.Property.Expression===W);}'
+    + 'function _pruefen(){try{'
+    +   'var t=Date.now();'
+    // Aufnahme läuft → Finger weg (siehe _shotApplyUmhuellen). Eine hängengebliebene Serien-Marke blockiert höchstens 30 s.
+    +   'if(window.__BCU_captureGen!==_gen){_gen=window.__BCU_captureGen;_aufnahme=t;}'
+    +   'if(window.__BCU_sperreBis>t){_aufnahme=t;return;}'
+    +   'if((window.__BCU_slideshowOrig||window.__BCU_wheelOrig)&&t-_aufnahme<30000)return;'
+    +   'if(typeof Player==="undefined"||!Player||!Player.MemberNumber||!Array.isArray(Player.Appearance))return;'
+    +   'if(_wer===null)_wer=Player.MemberNumber;'
+    +   'if(Player.MemberNumber!==_wer)return;'
+    +   'var g=_gruppe();if(!g||_hat(g.Name))return;'
+    +   '_korr=_korr.filter(function(x){return t-x<60000;});'
+    +   'if(t-_zuletzt<(_korr.length>=5?15000:2000))return;'
+    +   '_zuletzt=t;_korr.push(t);'
+    +   'if(typeof CharacterSetFacialExpression==="function")CharacterSetFacialExpression(Player,g.Name,W);'
+    +   'if(_hat(g.Name))return;'
+    // BC lehnt still ab oder ein Mod/Item blockiert das reguläre Setzen → direkt setzen
+    +   'var i=InventoryGet(Player,g.Name);'
+    +   'if(!i){var a=g.Asset&&g.Asset[0];if(a&&typeof InventoryWear==="function"){InventoryWear(Player,a.Name,g.Name);i=InventoryGet(Player,g.Name);}}'
+    +   'if(!i)return;'
+    +   'i.Property=i.Property||{};i.Property.Expression=W;'
+    +   'CharacterRefresh(Player,false);'
+    +   'if(typeof ChatRoomCharacterExpressionUpdate==="function"&&CurrentScreen==="ChatRoom")ChatRoomCharacterExpressionUpdate(Player,g.Name);'
+    + '}catch(e){if(!_gewarnt){_gewarnt=true;console.warn("[BCU] Dauer-Emote:",e.message);}}}'
+    + '_pruefen();'
+    + 'window.__BCU_emoteTimer=setInterval(_pruefen,800);'
+    + '})();';
+}
+
+// direkt = der Nutzer hat ausgeschaltet: Symbol wegnehmen (auch das eines Konsolen-Skripts).
+// Sonst (beim Verbinden): nur einen eigenen, noch laufenden Wächter beenden und nur dessen Symbol wegnehmen.
+function _dauerEmoteAusCode(direkt) {
+  return '(function(){try{'
+    + 'var W=window.__BCU_emoteWunsch,lief=!!window.__BCU_emoteTimer;'
+    + 'if(lief){clearInterval(window.__BCU_emoteTimer);window.__BCU_emoteTimer=null;}'
+    + 'window.__BCU_emoteWunsch=null;'
+    + (direkt ? 'if(window._lockEmoteWatcher){clearInterval(window._lockEmoteWatcher);delete window._lockEmoteWatcher;}'
+              : 'if(!lief)return;')
+    + _DAUEREMOTE_GRUPPE
+    + 'function _weg(){try{'
+    +   'if(window.__BCU_emoteTimer)return;'                                       // inzwischen wieder eingeschaltet
+    +   'if(window.__BCU_sperreBis>Date.now()){setTimeout(_weg,500);return;}'      // Aufnahme läuft → danach
+    +   'var g=_gruppe(),n=g?g.Name:"Emoticon";'
+    +   (direkt ? '' : 'var i=InventoryGet(Player,n);if(!i||!i.Property||i.Property.Expression!==W)return;')
+    +   'if(typeof CharacterSetFacialExpression==="function")CharacterSetFacialExpression(Player,n,null);'
+    + '}catch(e){console.warn("[BCU] Dauer-Emote aus:",e.message);}}'
+    + '_weg();'
+    + '}catch(e){console.warn("[BCU] Dauer-Emote aus:",e.message);}})();';
+}
+
+// Die Namen der Symbole kommen aus dem Spiel (auch die von Mods). Wartet notfalls, bis BC die Assets geladen hat.
+function _dauerEmoteListeCode() {
+  return '(function(){var n=0;'
+    + _DAUEREMOTE_GRUPPE
+    + 'function _senden(){try{'
+    +   'var g=_gruppe(),l=[];'
+    +   'var dazu=function(x){if(typeof x==="string"&&x&&l.indexOf(x)<0)l.push(x);};'
+    +   'if(g){(g.AllowExpression||[]).forEach(dazu);'
+    +     '(g.Asset||[]).forEach(function(a){((a&&a.AllowExpression)||[]).forEach(dazu);if(a&&a.Name!==g.Name)dazu(a.Name);});}'
+    +   'if(l.length){window.__BCK_popupRef.postMessage({app:"BCKonfigurator",type:"DAUEREMOTE_LISTE",liste:l},"' + TOOL_ORIGIN + '");return;}'
+    + '}catch(e){}'
+    + 'if(++n<30)setTimeout(_senden,2000);}'
+    + '_senden();})();';
+}
+
+function dauerEmoteListeLaden() {
+  if (!_connected) return false;
+  return bcSend({ type: 'EXEC', code: _dauerEmoteListeCode() }, true);
+}
+// Den gespeicherten Stand in den Spiel-Tab bringen
+function dauerEmoteAnwenden() {
+  if (!_connected) return false;
+  const d = dauerEmoteLesen();
+  if (!d.emote) return false;   // nie benutzt → nichts anfassen
+  const ok = bcSend({ type: 'EXEC', code: d.an ? _dauerEmoteCode(d.emote) : _dauerEmoteAusCode(d.raus) }, true);
+  if (ok && d.raus) { d.raus = false; _dauerEmoteSpeichern(d); }
+  return ok;
+}
+let _dauerEmoteOffen = false;   // nach dem Verbinden: Liste holen und Stand setzen, sobald der Spieler geprüft ist
+function _dauerEmoteVerbunden() {
+  if (!_dauerEmoteOffen) return;
+  _dauerEmoteOffen = false;
+  dauerEmoteListeLaden();
+  dauerEmoteAnwenden();
+}
+
+function dauerEmoteUmschalten() {
+  const d = dauerEmoteLesen();
+  if (!d.an) {
+    const sel = document.getElementById('dauerEmoteSelect');
+    d.emote = _dauerEmoteName(sel && sel.value) || d.emote || _dauerEmoteVorschlag(_dauerEmoteAlle(d));
+  }
+  d.an = !d.an;
+  const ok = _connected && bcSend({ type: 'EXEC', code: d.an ? _dauerEmoteCode(d.emote) : _dauerEmoteAusCode(true) });
+  d.raus = !d.an && !ok;
+  _dauerEmoteSpeichern(d);
+  _dauerEmoteZeigen();
+  showStatus(d.an ? '😀 Dauer-Emote an: ' + _dauerEmoteText(d.emote) + (ok ? '' : ' (wird beim Verbinden gesetzt)')
+                  : '⏹ Dauer-Emote aus' + (ok ? '' : ' (wird beim Verbinden entfernt)'), ok ? 'success' : 'info');
+}
+function dauerEmoteWaehlen(name) {
+  const emote = _dauerEmoteName(name);
+  if (!emote) return;
+  const d = dauerEmoteLesen();
+  d.emote = emote;
+  _dauerEmoteSpeichern(d);
+  _dauerEmoteZeigen();
+  if (!d.an) return;
+  const ok = _connected && bcSend({ type: 'EXEC', code: _dauerEmoteCode(emote) });
+  showStatus('😀 Dauer-Emote: ' + _dauerEmoteText(emote) + (ok ? '' : ' (wird beim Verbinden gesetzt)'), ok ? 'success' : 'info');
+}
+function dauerEmoteAuswahlFokus() {
+  if (!dauerEmoteLesen().liste.length) dauerEmoteListeLaden();
+}
+function _dauerEmoteZeigen() {
+  const d = dauerEmoteLesen();
+  const sel = document.getElementById('dauerEmoteSelect');
+  if (sel) {
+    const namen = _dauerEmoteAlle(d);
+    sel.innerHTML = namen.map(n => '<option value="' + escHtml(n) + '">' + escHtml(_dauerEmoteText(n)) + '</option>').join('');
+    sel.value = d.emote || _dauerEmoteVorschlag(namen);
+  }
+  const schalter = document.getElementById('dauerEmoteSchalter');
+  if (schalter) {
+    schalter.setAttribute('aria-checked', d.an ? 'true' : 'false');
+    schalter.title = d.an ? 'An: „' + _dauerEmoteText(d.emote) + '“ bleibt dauerhaft. Klicken → ausschalten und Symbol entfernen'
+                          : 'Aus. Klicken → das gewählte Symbol dauerhaft über deinem Kopf halten';
+  }
+}
+try {
+  if (document.readyState !== 'loading') setTimeout(_dauerEmoteZeigen, 0); else document.addEventListener('DOMContentLoaded', _dauerEmoteZeigen);
+} catch (e) {}
+
 function curseRestoreUrsprung() {
   if (!_connected) { showStatus('❌ Nicht verbunden', 'error'); return; }
   if (!_preCurseSnapshotCode || !PROFILES[_URSPRUNG_PROFILE_KEY]) {
@@ -8473,6 +8660,8 @@ onBridgeMessage('PONG', function(ev) {
         _pushCurseDBToBC();
         // Sende-Bremse (Limit der BC-Sendewarteschlange) nach jedem Verbinden neu setzen – BC kann neu geladen worden sein
         try { sendeBremseAnwenden(); } catch (e) {}
+        // Dauer-Emote erst setzen, wenn PLAYER_DATA den Spieler bestätigt hat (siehe dort)
+        _dauerEmoteOffen = true;
         // Sofort Raum scannen + Interval starten
         bcSend({ type: 'GET_PLAYER' }, true);
         startRoomScan();
@@ -8583,6 +8772,7 @@ onBridgeMessage('PLAYER_DATA', function(ev) {
           }
           try { localStorage.setItem(_LAST_MEMBER_KEY, String(ev.data.memberNumber)); } catch {}
         }
+        if (ev.data.memberNumber) { try { _dauerEmoteVerbunden(); } catch (e) { console.warn('[BCK-Popup] Dauer-Emote:', e); } }
         const _pi = document.getElementById('playerInfo');
         if (_pi) { _pi.textContent = '👤 ' + ev.data.name + ' #' + ev.data.memberNumber; _pi.style.display = ''; }
         renderRoomMembers(ev.data);
@@ -8757,6 +8947,16 @@ onBridgeMessage('CHAR_APPEARANCE_DATA', function(ev) {
       delete _pendingOutfitSave[ev.data.reqId];
       if (ev.data.err) { showStatus('\u274c Outfit-Laden fehlgeschlagen: ' + ev.data.err, 'error'); return; }
       _cb(ev.data.items ?? [], ev.data.name ?? '');
+});
+
+onBridgeMessage('DAUEREMOTE_LISTE', function(ev) {
+      const liste = Array.isArray(ev.data.liste) ? ev.data.liste.filter(_dauerEmoteName).slice(0, 200) : [];
+      if (!liste.length) return;
+      const d = dauerEmoteLesen();
+      if (JSON.stringify(d.liste) === JSON.stringify(liste)) return;   // unverändert → offene Auswahl nicht neu aufbauen
+      d.liste = liste;
+      _dauerEmoteSpeichern(d);
+      _dauerEmoteZeigen();
 });
 
 onBridgeMessage('DEFAULT_OUTFIT_DATA', function(ev) {

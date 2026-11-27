@@ -453,6 +453,10 @@ html[data-ui="nova"] {
   & .tweaks-btn.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
 
   & .filter-chip, & .tag-filter-chip, & .log-filter-btn, & .curse-filter-btn { border-radius: 99px; }
+  /* Dauer-Emote: Schieberegler + Auswahl bleiben zusammen, Auswahl so hoch wie die Knöpfe daneben */
+  & .dauer-emote { display: flex; align-items: center; gap: 10px; }
+  & .dauer-emote-regler { display: flex; align-items: center; gap: 8px; font-size: .8125rem; font-weight: 600; color: var(--text2); white-space: nowrap; cursor: pointer; }
+  & #dauerEmoteSelect { min-height: 33px; width: 220px; border-radius: 10px; }
   & .order-btn { border-radius: 6px; border-color: #262b3b; }
   & .rm-btn { border-radius: 8px; }
 }
