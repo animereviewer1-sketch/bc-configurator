@@ -11908,6 +11908,32 @@ window.testOsOutfit = function(mk, vIdx) {
   bcSend({ type: 'EXEC', code }, true);
 };
 
+// ── Auto-Screenshot beim Scannen (Schieberegler im Tab „LSCG Outfits“) ─────
+// Aus: „▶ Scannen“ erfasst die Outfits wie immer, legt sie aber nicht an und fotografiert sie nicht. Was du selbst anstößt
+// (📸 Fehlende Bilder, 📸/🔄 an der Karte, Großansicht, Code reparieren), nimmt weiterhin auf.
+const LSCG_AUTOBILD_KEY = 'BC_LscgAutoBild_v1';   // localStorage: '0' = aus, sonst an
+function lscgAutoBildAn() { try { return localStorage.getItem(LSCG_AUTOBILD_KEY) !== '0'; } catch (e) { return true; } }
+function lscgAutoBildUmschalten() {
+  const an = !lscgAutoBildAn();
+  try { localStorage.setItem(LSCG_AUTOBILD_KEY, an ? '1' : '0'); }
+  catch (e) { showStatus('⚠️ Auto-Screenshot-Einstellung konnte nicht gespeichert werden: ' + e.message, 'error'); return; }
+  _lscgAutoBildZeigen();
+  showStatus(an ? '📸 Auto-Screenshot an: Beim Scannen werden neue Outfits fotografiert'
+    : '⏹ Auto-Screenshot aus: Beim Scannen werden Outfits nur erfasst'
+      + (_osCaptureRunning ? ' – die laufende Bilderserie beendest du mit „⏹ Stop“' : ''), 'info');
+}
+function _lscgAutoBildZeigen() {
+  const schalter = document.getElementById('lscgAutoBildSchalter');
+  if (!schalter) return;
+  const an = lscgAutoBildAn();
+  schalter.setAttribute('aria-checked', an ? 'true' : 'false');
+  schalter.title = an ? 'An: Beim Scannen werden neue Outfits angelegt und fotografiert. Klicken → nur noch erfassen'
+                      : 'Aus: Beim Scannen werden Outfits nur erfasst. Klicken → neue Outfits auch fotografieren';
+}
+try {
+  if (document.readyState !== 'loading') setTimeout(_lscgAutoBildZeigen, 0); else document.addEventListener('DOMContentLoaded', _lscgAutoBildZeigen);
+} catch (e) {}
+
 // ── Gestaffeltes Aufnehmen aller fehlenden Bilder ─────
 function captureAllMissingOsScreenshots() {
   if (_osCaptureRunning) { osCaptureStop(); return; }   // während einer Serie ist der Knopf der Stopp-Knopf
@@ -15473,7 +15499,7 @@ function _handleOutfitScanData(data) {
         _saveLscgDB();
         if (_activeTab === 'outfit-scan') renderOutfitScanTab();
         // Auto-Capture für neue Versionen (Fingerprints sind jetzt bekannt)
-        if (_connected && !data._auto) {
+        if (_connected && !data._auto && lscgAutoBildAn()) {
           const existingKeys = new Set(_osCaptureQueue.map(function(i) { return i.mk + '|' + i.vIdx; }));
           const toCapture = [];
           newVersions.forEach(function(nv) {
@@ -15498,8 +15524,8 @@ function _handleOutfitScanData(data) {
   }
 
   // Auto-Capture: nur bei MANUELLEM Scan, nach Fingerprint-Berechnung (Phase 2)
-  // Wird am Ende von _fpChunk ausgelöst wenn Fingerprints bekannt sind
-  if (_connected && !data._auto && newVersions.length === 0) {
+  // Wird am Ende von _fpChunk ausgelöst wenn Fingerprints bekannt sind. Abschaltbar (lscgAutoBildAn).
+  if (_connected && !data._auto && newVersions.length === 0 && lscgAutoBildAn()) {
     // Keine neuen Versionen → direkt Screenshots prüfen
     const existingKeys = new Set(_osCaptureQueue.map(function(i) { return i.mk + '|' + i.vIdx; }));
     const toCapture = [];
