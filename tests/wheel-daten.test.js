@@ -11,7 +11,6 @@ function boot({ prompt = null, confirm = () => true, echteZeichnung = false } = 
   const ctx = loadScript(['items.js'], {
     setTimeout: () => 0, clearTimeout: () => {},
     prompt: () => prompt, confirm: (m) => confirm(String(m)),
-    FileReader: class { readAsText(f) { this.onload({ target: { result: f.inhalt } }); } },
   });
   ctx.document.getElementById = (id) => (els[id] ||= makeElementStub());
   const echt = ctx.document.createElement;
@@ -20,7 +19,8 @@ function boot({ prompt = null, confirm = () => true, echteZeichnung = false } = 
     return echt(tag);
   };
   evalIn(ctx, `
-    idbSet = function () {};
+    idbSet = function () {}; _mbsWheelLoaded = true; _bildExistenzSicher = function () { return true; };
+    _screenshotFlush = async function () { return true; };
     ${echteZeichnung ? '' : '_renderMbsWheelTab = function () {};'} _saveMbsWheelData = function () {}; _updateWheelTabBadge = function () {};
     showStatus = function (m) { __meldungen.push(m); };
     _mbsWheelData = []; _mbsWheelShots = {}; _mbsWheelFavs = new Set(); _mbsWheelOutfitFavs = new Set(); _mbsWheelFilter = 'all';
@@ -36,30 +36,31 @@ const lies = (ctx, ausdruck) => evalIn(ctx, ausdruck);
 describe('Wheel-Import: nur ergänzen', () => {
   function importiere(t, payload) {
     t.ctx.mbsWheelImportDB();
-    t.eingabe.input.onchange({ target: { files: [{ inhalt: JSON.stringify(payload) }] } });
+    const text = JSON.stringify(payload);
+    return t.eingabe.input.onchange({ target: { files: [{ size: text.length, text: async () => text }] } });
   }
 
-  it('bekannter Spieler: fehlende Outfits kommen dazu, vorhandene bleiben unverändert – auch bei neuerem Scan', () => {
+  it('bekannter Spieler: fehlende Outfits kommen dazu, vorhandene bleiben unverändert – auch bei neuerem Scan', async () => {
     const t = boot();
     setze(t.ctx, [{ memberNumber: 5, name: 'Mia', ts: 100, room: 'alt', outfits: [outfit('A', ['Cloth', 'Dress']), outfit('Nur lokal', ['Cloth', 'Rock'])] }]);
-    importiere(t, { type: 'BCU_WHEEL_DB', data: [{ memberNumber: 5, name: 'Mia neu', ts: 999, outfits: [outfit('A anders benannt', ['Cloth', 'Dress']), outfit('B', ['Cloth', 'Hose'])] }] });
+    await importiere(t, { type: 'BCU_WHEEL_DB', data: [{ memberNumber: 5, name: 'Mia neu', ts: 999, outfits: [outfit('A anders benannt', ['Cloth', 'Dress']), outfit('B', ['Cloth', 'Hose'])] }] });
     const namen = lies(t.ctx, '_mbsWheelData[0].outfits.map(o => o.name)');
     expect(namen).toEqual(['A', 'Nur lokal', 'B']);   // "Nur lokal" ging früher verloren; A bleibt A; B ergänzt
     expect(lies(t.ctx, '_mbsWheelData.length')).toBe(1);
   });
 
-  it('unbekannte Spieler werden angehängt; Meldung nennt neue Spieler und neue Outfits', () => {
+  it('unbekannte Spieler werden angehängt; Meldung nennt neue Spieler und neue Outfits', async () => {
     const t = boot();
     setze(t.ctx, [{ memberNumber: 5, name: 'Mia', ts: 1, outfits: [outfit('A', ['Cloth', 'Dress'])] }]);
-    importiere(t, { type: 'BCU_WHEEL_DB', data: [{ memberNumber: 7, name: 'Ada', ts: 2, outfits: [outfit('X', ['Cloth', 'Kleid']), outfit('Y', ['Cloth', 'Bluse'])] }] });
+    await importiere(t, { type: 'BCU_WHEEL_DB', data: [{ memberNumber: 7, name: 'Ada', ts: 2, outfits: [outfit('X', ['Cloth', 'Kleid']), outfit('Y', ['Cloth', 'Bluse'])] }] });
     expect(lies(t.ctx, '_mbsWheelData.map(r => r.memberNumber)')).toEqual([5, 7]);
     expect(t.meldungen.at(-1)).toMatch(/1 neue Spieler, 2 neue Outfits/);
   });
 
-  it('Favoriten und Bilder aus der Datei werden ergänzt, vorhandene Bilder nicht überschrieben', () => {
+  it('Favoriten und Bilder aus der Datei werden ergänzt, vorhandene Bilder nicht überschrieben', async () => {
     const t = boot();
     evalIn(t.ctx, "_mbsWheelShots = { fpA: 'lokal' }");
-    importiere(t, { type: 'BCU_WHEEL_DB', data: [], favs: [5], outfitFavs: ['o2|5|A|x'], shots: { fpA: 'datei', fpB: 'neu' } });
+    await importiere(t, { type: 'BCU_WHEEL_DB', data: [], favs: [5], outfitFavs: ['o2|5|A|x'], shots: { fpA: 'datei', fpB: 'neu' } });
     expect(lies(t.ctx, '_mbsWheelShots')).toEqual({ fpA: 'lokal', fpB: 'neu' });
     expect(lies(t.ctx, '_mbsWheelOutfitFavs.has("o2|5|A|x")')).toBe(true);
   });

@@ -2523,6 +2523,10 @@ button { cursor: pointer; }
           <div class="tweaks-btn-group set-r"><button class="tweaks-btn" onclick="curseExport()" title="Curse-Datenbank exportieren">⬇️ Export</button><button class="tweaks-btn" onclick="curseImport()" title="Curse-Datenbank importieren">⬆️ Import</button></div></div>
         <div class="set-li"><div><b>Outfit &amp; Profile</b><div class="set-hint">Alle gespeicherten Profile</div></div>
           <div class="tweaks-btn-group set-r"><button class="tweaks-btn" onclick="profilesExportAll()" title="Alle Profile exportieren">⬇️ Export</button><button class="tweaks-btn" onclick="profilesImport()" title="Profile importieren">⬆️ Import</button></div></div>
+        <div class="set-li"><div><b>🧬 LSCG-Outfits</b><div class="set-hint">Nur die LSCG-Outfits mit Favoriten und Bildern. Import ergänzt nur.</div></div>
+          <div class="tweaks-btn-group set-r"><button class="tweaks-btn" onclick="exportLscgDB()" title="Nur die LSCG-Outfits (mit Bildern) exportieren">⬇️ Export</button><button class="tweaks-btn" onclick="importLscgDB()" title="LSCG-Outfits importieren – ergänzt nur">⬆️ Import</button></div></div>
+        <div class="set-li"><div><b>🎡 MBS Wheel</b><div class="set-hint">Nur die Wheel-Outfits mit Favoriten und Bildern. Import ergänzt nur.</div></div>
+          <div class="tweaks-btn-group set-r"><button class="tweaks-btn" onclick="mbsWheelExportDB()" title="Nur die MBS-Wheel-Outfits (mit Bildern) exportieren">⬇️ Export</button><button class="tweaks-btn" onclick="mbsWheelImportDB()" title="Wheel-Outfits importieren – ergänzt nur">⬆️ Import</button></div></div>
         <div class="set-li"><div><b>🖼️ Screenshot-Speicher</b><div class="set-hint">Alle Profil-, Outfit-Scan- und Wheel-Bilder als JSON – empfohlen vor jedem Tool-Update, über „Komplett“ wieder einspielbar.</div><div id="screenshotStoreInfo" class="set-info">–</div></div>
           <div class="tweaks-btn-group set-r"><button class="tweaks-btn" onclick="exportScreenshotsOnly()" title="Nur die Screenshot-Sammlungen als JSON exportieren (restore-fähig)">📷 Exportieren</button></div></div>
         <div class="set-li"><div><b>📦 Item-Katalog</b><div class="set-hint">Jedes Item aus dem Cache mit allen Infos und Bild-URL als JSON.</div></div>
@@ -3055,7 +3059,7 @@ button { cursor: pointer; }
             <button class="btn btn-primary" id="profileSlideshowBtn" onclick="toggleProfileSlideshow()" title="Alle Profile ohne Screenshot im 5s-Takt ausführen und fotografieren" style="font-size:.6875rem;padding:3px 9px">📸 Auto-Screenshot</button>
             <button class="btn" onclick="clearAllProfileScreenshots()" title="Alle Profil-Screenshots löschen (Profile bleiben erhalten)" style="font-size:.6875rem;padding:3px 9px;color:#fb7185;border-color:rgba(251,113,133,0.3)">🖼️ Alle Bilder löschen</button>
             <button class="btn btn-red" id="profileDupBtn" onclick="removeProfileDuplicates()" title="Doppelte Profile entfernen – nur Kopien, die als (old) markiert sind oder auf v2/v3 enden (das Original bleibt)" style="display:none;font-size:.6875rem;padding:3px 9px">⚠️ Duplikate entfernen</button>
-            <button class="btn btn-primary" onclick="toggleDefaultHairPanel()" title="Standard-Haare festlegen – wird beim Profil-Speichern als Baseline genutzt" style="font-size:.6875rem;padding:3px 9px">💇 Standard-Haare</button>
+            <button class="btn btn-primary" onclick="toggleDefaultHairPanel()" title="Bis zu 3 Standard-Looks (Haare + Körper) festlegen – sie zählen beim Profil-Speichern nicht mit" style="font-size:.6875rem;padding:3px 9px">💇 Standard-Looks</button>
             <button class="btn btn-red" onclick="markAllProfilesOld()" title="Alle Profile umbenennen: Owner bekommt '(old)' im Namen – neue Profile werden danach als eigene Einträge gespeichert" style="font-size:.6875rem;padding:3px 9px">🗂️ Alle → (old)</button>
             <button class="btn btn-primary" onclick="openStatsModal()" title="Item- und Farbstatistiken über alle Profile" style="font-size:.6875rem;padding:3px 9px">📊 Statistiken</button>
           </div>
@@ -3064,21 +3068,13 @@ button { cursor: pointer; }
             <button class="btn btn-green" style="font-size:.75rem;padding:4px 9px" onclick="saveProfile()">💾 Speichern</button>
           </div>
         </div>
-        <!-- Standard-Haar Panel -->
+        <!-- Standard-Looks Panel -->
         <div id="defaultHairPanel" style="display:none;background:var(--bg3);border:1px solid var(--border2);border-radius:10px;padding:12px 14px;margin-bottom:10px;gap:10px;flex-direction:column">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-            <span class="pane-title" style="font-size:.8125rem;font-weight:700;color:var(--text)">💇 Standard-Haare</span>
-            <div style="display:flex;gap:6px">
-              <button class="btn btn-green" onclick="captureDefaultHair()" style="font-size:.75rem;padding:3px 9px" title="Aktuellen Charakter scannen und Haargruppen als Baseline speichern">📡 Jetzt scannen</button>
-              <button class="btn btn-red" onclick="clearDefaultHair()" style="font-size:.75rem;padding:3px 9px" title="Alle Standard-Haare zurücksetzen">🗑️ Leeren</button>
-            </div>
-          </div>
+          <span class="pane-title" style="font-size:.8125rem;font-weight:700;color:var(--text)">💇 Standard-Looks (Haare + Körper)</span>
           <div style="font-size:.75rem;color:var(--text3);line-height:1.5">
-            Scanne deinen Charakter einmal, um deine Standard-Haare zu speichern. Beim Profil-Speichern werden unveränderte Haargruppen automatisch herausgefiltert. Anderes Modell → kommt mit (Farbe der Zielperson). Andere Farbe → kommt komplett mit. Beim Anwenden auf dich selbst werden fehlende Haargruppen aus deinen Standard-Haaren wiederhergestellt.
+            Trag deine bis zu drei Standards ein – per Scan oder Outfit-Code. Beim Profil-Speichern fällt jedes Haar- und Körperteil heraus, das unverändert in einem davon steckt. Kleidung und Items bleiben immer im Profil. Wurde ein Teil verändert (Modell, Farbe, Eigenschaft), kommt es mit. Beim Anwenden auf dich selbst werden fehlende Haargruppen, die alle gesetzten Standards haben, aus dem ersten wiederhergestellt.
           </div>
-          <div id="defaultHairList" style="display:flex;flex-wrap:wrap;gap:3px;min-height:24px">
-            <span style="color:var(--text3);font-size:.75rem;font-style:italic">Keine Standard-Haare gesetzt</span>
-          </div>
+          <div id="defaultHairList" style="display:flex;flex-wrap:wrap;gap:3px;min-height:24px"></div>
         </div>
 
         <!-- Tag filter row -->
@@ -3922,7 +3918,7 @@ document.write('<scr'+'ipt src="bc-autobackup.js?_='+_cbv+'"><\/scr'+'ipt>');
       <button type="button" class="nv-switch" id="lscgAutoBildSchalter" role="switch" aria-checked="true" onclick="lscgAutoBildUmschalten()"></button>
     </label>
     <button class="btn" onclick="clearAllLscgScreenshots()" title="Alle Bilder löschen (Codes bleiben)" style="font-size:.75rem;padding:4px 10px;color:#fb7185;border-color:rgba(251,113,133,0.3)">🖼️ Alle Bilder löschen</button>
-    <button class="btn" onclick="exportLscgDB()" title="Alle LSCG Outfits als JSON-Datei sichern" style="font-size:.75rem;padding:4px 10px">📤 Export</button>
+    <button class="btn" onclick="exportLscgDB()" title="Alle LSCG Outfits mit Bildern als JSON-Datei sichern" style="font-size:.75rem;padding:4px 10px">📤 Export</button>
     <button class="btn" onclick="importLscgDB()" title="LSCG Outfits aus JSON importieren (Merge)" style="font-size:.75rem;padding:4px 10px">📥 Import</button>
     <span id="osAutoScanStatus" style="display:none;font-size:.75rem;color:var(--accent-text);margin-left:4px"></span>
   </div>

@@ -109,7 +109,7 @@ describe('Ein Bild, das nur noch nicht geladen ist, wird nie ersetzt', () => {
     const alt = id('wi'), neu = id('wn');
     await saeen('wheel', [[alt, 'data:in-der-db']]);
     const eingabe = {};
-    const ctx = await boot({ extra: { FileReader: class { readAsText(f) { this.onload({ target: { result: f.inhalt } }); } } } });
+    const ctx = await boot();
     const echt = ctx.document.createElement;
     ctx.document.createElement = (tag) => {
       if (tag === 'input') { const i = makeElementStub(); i.click = () => { eingabe.input = i; }; return i; }
@@ -117,7 +117,8 @@ describe('Ein Bild, das nur noch nicht geladen ist, wird nie ersetzt', () => {
     };
     evalIn(ctx, '_renderMbsWheelTab = function () {}; _saveMbsWheelData = function () {}; _updateWheelTabBadge = function () {};');
     ctx.mbsWheelImportDB();
-    eingabe.input.onchange({ target: { files: [{ inhalt: J({ type: 'BCU_WHEEL_DB', data: [], shots: { [alt]: 'data:aus-der-datei', [neu]: 'data:neu' } }) }] } });
+    const text = J({ type: 'BCU_WHEEL_DB', data: [], shots: { [alt]: 'data:aus-der-datei', [neu]: 'data:neu' } });
+    await eingabe.input.onchange({ target: { files: [{ size: text.length, text: async () => text }] } });
     expect(imSpeicher(ctx, '_mbsWheelShots', alt)).toBeUndefined();
     expect(imSpeicher(ctx, '_mbsWheelShots', neu)).toBe('data:neu');
     await ctx._saveMbsWheelShotsJetzt();
@@ -327,7 +328,7 @@ describe('Alles, was das ganze Archiv braucht, lädt es zuerst', () => {
     ctx.document.createElement = () => { const e = makeElementStub(); e.click = () => {}; return e; };
     evalIn(ctx, "_mbsWheelData = [{ memberNumber: 5, name: 'Mia', ts: 1, outfits: [] }];");
     await ctx.mbsWheelExportDB();
-    expect(JSON.parse(blobs.at(-1).text).shots[fp]).toBe('data:wheel');
+    expect(JSON.parse(blobs.at(-1).text).mbsWheelShots[fp]).toBe('data:wheel');
     expect(evalIn(ctx, '_bildAusgeliehen')).toBe(0);
     expect(imSpeicher(ctx, '_mbsWheelShots', fp)).toBeUndefined();   // danach wieder aus dem Speicher genommen
     expect(evalIn(ctx, `_hatBild('wheel', ${J(fp)})`)).toBe(true);    // ... aber weiterhin bekannt

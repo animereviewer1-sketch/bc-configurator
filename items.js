@@ -2155,6 +2155,15 @@ function _outfitCodeBauen(opts) {
   if (_khg.length) {
     stripFilter += '||new Set(' + JSON.stringify(_khg) + ').has(i?.Asset?.Group?.Name??"")';
   }
+  // Standard-Haar Fallback (nur du selbst): Haargruppen, die das Profil nicht setzt. Das gerade getragene Standard-Haar wird
+  // vor dem Strip gemerkt – so kommt nach Standard 2 oder 3 nicht das Haar aus Standard 1 zurück.
+  const rueckfall = isOther ? [] : _standardHaarRueckfall().filter(([g]) => !OUTFIT.some(i => i.group === g));
+  if (rueckfall.length) {
+    const fb64 = btoa(unescape(encodeURIComponent(JSON.stringify(rueckfall))));
+    code += 'const _STD=JSON.parse(decodeURIComponent(escape(atob(' + JSON.stringify(fb64) + '))));\n'
+          + 'const _STD_AN=_STD.map(function(h){const i=InventoryGet(TARGET,h[0]);return i&&h[3].indexOf(i.Asset.Name)>=0?i:null;});\n';
+  }
+
   code += '// \u2500\u2500 Strip \u2500\u2500\n'
         + 'TARGET.Appearance = TARGET.Appearance.filter(i => ' + stripFilter + ');\n'
         + '// \u2500\u2500 Helper \u2500\u2500\n'
@@ -2283,18 +2292,11 @@ function _outfitCodeBauen(opts) {
 
   // Single refresh + deferred sync \u2014 all items applied with push=false above,
   // so ONE combined sync after a short pause avoids BC rate-limit.
-  // Standard-Haar Fallback: bei TARGET=Player fehlende Haargruppen aus DEFAULT_HAIR wiederherstellen
-  if (!isOther && Object.keys(DEFAULT_HAIR).length) {
-    const profileGroups = new Set(_sortedOutfit.map(i => i.group));
-    const fallbacks = Object.entries(DEFAULT_HAIR)
-      .filter(([g]) => !profileGroups.has(g)) // nur Gruppen die das Profil nicht selbst setzt
-      .map(([g, v]) => [g, v.name, v.colors]);
-    if (fallbacks.length) {
-      const fb64 = btoa(unescape(encodeURIComponent(JSON.stringify(fallbacks))));
-      code += '// \u2500\u2500 Standard-Haare Fallback (falls Gruppe nach Strip leer) \u2500\u2500\n'
-            + 'JSON.parse(decodeURIComponent(escape(atob(' + JSON.stringify(fb64) + '))))'
-            + '.forEach(function(h){if(!InventoryGet(TARGET,h[0]))InventoryWear(TARGET,h[1],h[0],h[2],0,null,null,false);});\n';
-    }
+  // Standard-Haar Fallback: leer gebliebene Haargruppen wiederherstellen (siehe oben vor dem Strip)
+  if (rueckfall.length) {
+    code += '// \u2500\u2500 Standard-Haare Fallback (falls Gruppe nach Strip leer) \u2500\u2500\n'
+          + '_STD.forEach(function(h,n){if(InventoryGet(TARGET,h[0]))return;'
+          + 'if(_STD_AN[n])TARGET.Appearance.push(_STD_AN[n]);else InventoryWear(TARGET,h[1],h[0],h[2],0,null,null,false);});\n';
   }
 
   // Sync-Strategie: zwei schwere Server-Calls mit Abstand um Rate-Limit zu vermeiden.
@@ -3062,61 +3064,127 @@ function _profilBildAktualisieren(name) {
 }
 
 // ══════════════════════════════════════════════════════
-//  Standard-Haar Baseline
+//  Standard-Looks (Haare + Körper)
 // ══════════════════════════════════════════════════════
-let DEFAULT_HAIR = {}; // { groupName: { name, colors } }
+// Bis zu drei gespeicherte Standard-Looks. Platz 1 liegt unter dem bisherigen Schlüssel (die alten Standard-Haare bleiben erhalten).
+const _STANDARD_LOOK_KEYS = ['BC_DEFAULT_HAIR_v1', 'BC_DEFAULT_HAIR_2_v1', 'BC_DEFAULT_HAIR_3_v1'];
+let DEFAULT_LOOKS = _STANDARD_LOOK_KEYS.map(() => ({})); // je Platz { groupName: { name, colors, property? } }
 
-(async () => {
-  const d = await idbGet('BC_DEFAULT_HAIR_v1');
+_STANDARD_LOOK_KEYS.forEach(async (key, platz) => {
+  const d = await idbGet(key);
   if (d && typeof d === 'object') {
-    DEFAULT_HAIR = d;
-    console.log('[BCK] Standard-Haare geladen:', Object.keys(d));
+    DEFAULT_LOOKS[platz] = d;
+    console.log('[BCK] Standard ' + (platz + 1) + ' geladen:', Object.keys(d));
     _renderDefaultHairList();
   }
-})();
-
-async function _saveDefaultHairIDB() { await idbSet('BC_DEFAULT_HAIR_v1', DEFAULT_HAIR); }
+});
 
 // Erkennt Haargruppen anhand des Gruppennamens
 function _isHairGroupName(gn) {
   return /hair/i.test(gn) || gn.includes('发') || gn.includes('髪') || gn.includes('髮');
 }
 
-// Tiefer Farb-Vergleich (Array oder String)
-function _colorsEqual(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+// Körper-Gruppen des Spiels (Aussehen, keine Kleidung) – für eingefügte Codes und für einen Spiel-Tab mit älterem Loader ohne "koerper"
+const _KOERPER_GRUPPEN = new Set(['BodyMarkings', 'FaceMarkings', 'Height', 'BodyStyle', 'BodyUpper', 'ArmsLeft', 'ArmsRight', 'HandsLeft',
+  'HandsRight', 'BodyLower', 'FacialHair', 'Eyebrows', 'Eyes', 'Eyes2', 'Mouth', 'Nipples', 'Pussy', 'Pronouns', 'Head', 'Blush', 'Fluids', 'Emoticon']);
+// Gehört das Teil zu dem, was ein Standard-Look sich merkt? (Haare und Körper – keine Kleidung, keine Items)
+function _istStandardTeil(item) {
+  const gn = item.group ?? '';
+  if (/^HairAccessory/.test(gn)) return false;   // Haarschmuck ist im Spiel Kleidung
+  return !!item.koerper || _KOERPER_GRUPPEN.has(gn) || _isHairGroupName(gn);
+}
 
-// Rendert die Liste der gespeicherten Standard-Haargruppen
+// Farbe zum Vergleichen: Outfit-Codes lassen "Default" weg, das Spiel liefert Text oder Liste; Groß-/Kleinschreibung egal
+function _farbeNorm(c) {
+  const l = (Array.isArray(c) ? c : [c]).map(x => String(x ?? 'Default').toLowerCase());
+  return l.every(x => x === 'default') ? 'default' : l.join(',');
+}
+function _colorsEqual(a, b) { return _farbeNorm(a) === _farbeNorm(b); }
+
+// Eigenschaften zum Vergleichen: ohne den Gesichtsausdruck (der wechselt ständig), Schlüssel sortiert
+function _eigenschaftNorm(p) {
+  return JSON.stringify(Object.keys(p || {}).filter(k => k !== 'Expression').sort().map(k => [k, p[k]]));
+}
+
+// Steckt das Teil unverändert in einem der Standard-Looks?
+function _passtZumStandard(item) {
+  return DEFAULT_LOOKS.some(look => {
+    const b = look[item.group];
+    if (!b || b.name !== item.asset || !_colorsEqual(b.colors, item.colors)) return false;
+    // Alte Standard-Haare haben keine Eigenschaften gespeichert: dort zählen nur Modell und Farbe
+    if (!('property' in b) && !item._bodyOnly) return true;
+    return _eigenschaftNorm(b.property) === _eigenschaftNorm(item.property);
+  });
+}
+
+// Haargruppen, die beim Anwenden auf dich nachgelegt werden, wenn sie leer blieben: nur solche, die in JEDEM gefüllten
+// Standard vorkommen (Werte aus dem ersten) – sonst bekäme ein Look Zusatzhaare aus einem anderen.
+function _standardHaarRueckfall() {
+  const gefuellt = DEFAULT_LOOKS.filter(l => Object.keys(l).length);
+  if (!gefuellt.length) return [];
+  return Object.entries(gefuellt[0])
+    .filter(([g]) => _isHairGroupName(g) && gefuellt.every(l => l[g]))
+    .map(([g, v]) => [g, v.name, _farbeNorm(v.colors) === 'default' ? null : v.colors, [...new Set(gefuellt.map(l => l[g].name))]]);
+}
+
+// Rendert die drei Plätze mit ihren gespeicherten Teilen
 function _renderDefaultHairList() {
   const el = document.getElementById('defaultHairList');
   if (!el) return;
-  const keys = Object.keys(DEFAULT_HAIR);
-  if (!keys.length) {
-    el.innerHTML = '<span style="color:var(--text3);font-size:.75rem;font-style:italic">Keine Standard-Haare gesetzt</span>';
-    return;
-  }
-  el.innerHTML = keys.map(g => {
-    const entry = DEFAULT_HAIR[g];
-    const cols = Array.isArray(entry.colors) ? entry.colors : (entry.colors ? [entry.colors] : []);
-    // Build color swatches – skip 'Default' entries (no real color to show)
-    const swatches = cols
-      .filter(c => c && c !== 'Default')
-      .map(c => '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid rgba(255,255,255,.25);background:' + escHtml(c) + ';flex-shrink:0" title="' + escHtml(c) + '"></span>')
-      .join('');
-    return '<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:2px 8px;font-size:.75rem;margin:2px 2px">'
-      + '<span style="color:var(--text2);max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + escHtml(g) + '">' + escHtml(g) + '</span>'
-      + '<span style="color:var(--text4)">→</span>'
-      + '<span style="color:var(--accent-text)">' + escHtml(entry.name) + '</span>'
-      + (swatches ? '<span style="display:inline-flex;gap:2px;align-items:center">' + swatches + '</span>' : '')
-      + '<button onclick="removeDefaultHairGroup(\'' + g.replace(/\\/g,'\\\\').replace(/'/g,"\\'") + '\')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:11px;padding:0 2px;line-height:1">✕</button>'
-      + '</span>';
+  const knopf = 'font-size:.75rem;padding:3px 9px';
+  el.innerHTML = DEFAULT_LOOKS.map((look, platz) => {
+    const nr = platz + 1;
+    const keys = Object.keys(look);
+    const teile = keys.map(g => {
+      const entry = look[g];
+      const cols = Array.isArray(entry.colors) ? entry.colors : (entry.colors ? [entry.colors] : []);
+      // Farbfelder – 'Default' hat keine echte Farbe zum Zeigen
+      const swatches = cols
+        .filter(c => c && c !== 'Default')
+        .map(c => '<span style="display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid rgba(255,255,255,.25);background:' + escHtml(c) + ';flex-shrink:0" title="' + escHtml(c) + '"></span>')
+        .join('');
+      return '<span style="display:inline-flex;align-items:center;gap:4px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:2px 8px;font-size:.75rem;margin:2px 2px">'
+        + '<span style="color:var(--text2);max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + escHtml(g) + '">' + escHtml(g) + '</span>'
+        + '<span style="color:var(--text4)">→</span>'
+        + '<span style="color:var(--accent-text)">' + escHtml(entry.name || '–') + '</span>'
+        + (swatches ? '<span style="display:inline-flex;gap:2px;align-items:center">' + swatches + '</span>' : '')
+        + '<button onclick="removeDefaultHairGroup(' + platz + ',\'' + escJsAttr(g) + '\')" title="Aus diesem Standard entfernen" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:11px;padding:0 2px;line-height:1">✕</button>'
+        + '</span>';
+    }).join('');
+    return '<div style="width:100%;border-top:1px solid var(--border);padding-top:6px;margin-top:3px">'
+      + '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:3px">'
+      + '<span style="font-size:.75rem;font-weight:700;color:var(--text)">Standard ' + nr + (keys.length ? ' · ' + keys.length + ' Teile' : '') + '</span>'
+      + '<span style="display:flex;gap:6px;flex-wrap:wrap">'
+      + '<button class="btn btn-green" onclick="captureDefaultHair(' + platz + ')" style="' + knopf + '" title="Aktuellen Charakter scannen und Haare + Körper als Standard ' + nr + ' speichern">📡 Jetzt scannen</button>'
+      + '<button class="btn btn-primary" onclick="importDefaultLook(' + platz + ')" style="' + knopf + '" title="BC-Outfit-Code einfügen – daraus werden nur Haare + Körper übernommen">📋 Code einfügen</button>'
+      + (keys.length ? '<button class="btn btn-red" onclick="clearDefaultHair(' + platz + ')" style="' + knopf + '" title="Standard ' + nr + ' zurücksetzen">🗑️ Leeren</button>' : '')
+      + '</span></div>'
+      + (teile || '<span style="color:var(--text3);font-size:.75rem;font-style:italic">Noch nicht gesetzt</span>')
+      + '</div>';
   }).join('');
 }
 
-function removeDefaultHairGroup(gn) {
-  delete DEFAULT_HAIR[gn];
-  _saveDefaultHairIDB();
+function _saveStandardLook(platz) { return idbSet(_STANDARD_LOOK_KEYS[platz], DEFAULT_LOOKS[platz]); }
+
+// Haare + Körper aus einer Teileliste in einen Platz übernehmen. Ohne passende Teile bleibt der Platz, wie er ist.
+async function _standardUebernehmen(platz, items) {
+  const nr = platz + 1;
+  const teile = (items || []).filter(_istStandardTeil);
+  if (!teile.length) { showStatus('❌ Keine Haare oder Körperteile gefunden – Standard ' + nr + ' bleibt unverändert', 'error'); return; }
+  const look = {};
+  teile.forEach(it => { look[it.group] = { name: it.asset, colors: it.colors, property: it.property ?? null }; });
+  DEFAULT_LOOKS[platz] = look;
+  const gespeichert = _saveStandardLook(platz);
   _renderDefaultHairList();
-  showStatus('🗑️ Haargruppe entfernt: ' + gn, 'info');
+  // ein Speicherfehler wird von der Speicher-Funktion selbst gemeldet
+  if (await gespeichert !== false) showStatus('✅ Standard ' + nr + ' gespeichert: ' + teile.length + ' Teile', 'success');
+}
+
+function removeDefaultHairGroup(platz, gn) {
+  delete DEFAULT_LOOKS[platz][gn];
+  _saveStandardLook(platz);
+  _renderDefaultHairList();
+  showStatus('🗑️ Aus Standard ' + (platz + 1) + ' entfernt: ' + gn, 'info');
 }
 
 function toggleDefaultHairPanel() {
@@ -3124,36 +3192,58 @@ function toggleDefaultHairPanel() {
   if (!el) return;
   const open = el.style.display !== 'none';
   el.style.display = open ? 'none' : 'flex';
+  if (!open) _renderDefaultHairList();
 }
 
-function clearDefaultHair() {
-  if (!confirm('Alle Standard-Haare zurücksetzen?')) return;
-  DEFAULT_HAIR = {};
-  _saveDefaultHairIDB();
+function clearDefaultHair(platz) {
+  if (!confirm('Standard ' + (platz + 1) + ' zurücksetzen?')) return;
+  DEFAULT_LOOKS[platz] = {};
+  _saveStandardLook(platz);
   _renderDefaultHairList();
-  showStatus('🗑️ Standard-Haare geleert', 'info');
+  showStatus('🗑️ Standard ' + (platz + 1) + ' geleert', 'info');
 }
 
-// Scannt aktuellen Charakter und speichert Haargruppen als Baseline
-function captureDefaultHair() {
+function _standardErsetzenOk(platz, womit) {
+  return !Object.keys(DEFAULT_LOOKS[platz]).length || confirm('Standard ' + (platz + 1) + ' durch ' + womit + ' ersetzen?');
+}
+
+// Scannt den aktuellen Charakter und speichert Haare + Körper in einen der Plätze
+function captureDefaultHair(platz) {
   if (!_connected) { showStatus('❌ Nicht verbunden mit BC', 'error'); return; }
+  if (!_standardErsetzenOk(platz, 'das aktuelle Aussehen')) return;
   const reqId = 'dh_' + Date.now();
   _pendingOutfitSave[reqId] = function(items) {
     if (!items?.length) { showStatus('❌ Keine Items erhalten', 'error'); return; }
-    const hairItems = items.filter(it => _isHairGroupName(it.group ?? ''));
-    DEFAULT_HAIR = {};
-    hairItems.forEach(it => { DEFAULT_HAIR[it.group] = { name: it.asset, colors: it.colors }; });
-    _saveDefaultHairIDB();
-    _renderDefaultHairList();
-    showStatus('✅ Standard-Haare gespeichert: ' + hairItems.length + ' Gruppen', 'success');
+    return _standardUebernehmen(platz, items);
   };
   bcSend({ type: 'GET_CHAR_APPEARANCE', memberNum: null, reqId });
-  showStatus('⏳ Scanne Haare…', 'info');
+  showStatus('⏳ Scanne Haare und Körper…', 'info');
 }
 
-// Filtert Items gegen DEFAULT_HAIR-Baseline:
-//  • Gleiches Modell + gleiche Farbe  → aus Profil entfernen, Gruppe in keepHairGroups (Strip schont sie)
-//  • Alles andere (Modell oder Farbe geändert) → komplett mit echten Farben aufnehmen
+// Liest einen BC-Outfit-Code (komprimiert oder als JSON-Liste) – null, wenn es keiner ist
+function _standardAusCode(text) {
+  const t = String(text || '').trim();
+  let liste = null;
+  try { liste = JSON.parse(t.startsWith('[') ? t : LZString.decompressFromBase64(t.replace(/\s+/g, ''))); } catch (e) {}
+  if (!Array.isArray(liste)) return null;
+  return liste
+    .filter(e => e && typeof e.Group === 'string' && typeof e.Name === 'string')
+    .map(e => ({ group: e.Group, asset: e.Name, colors: e.Color ?? 'Default', property: e.Property ?? null }));
+}
+
+// Standard aus einem eingefügten Code – geht auch ohne Verbindung zum Spiel
+function importDefaultLook(platz) {
+  if (!_standardErsetzenOk(platz, 'den eingefügten Code')) return;
+  const text = prompt('Standard ' + (platz + 1) + ' – Outfit-Code einfügen:');
+  if (!text?.trim()) return;
+  const items = _standardAusCode(text);
+  if (!items) { showStatus('❌ Das ist kein lesbarer Outfit-Code – Standard ' + (platz + 1) + ' bleibt unverändert', 'error'); return; }
+  return _standardUebernehmen(platz, items);
+}
+
+// Filtert Items gegen die Standard-Looks:
+//  • Unverändert wie in einem der Standards → aus Profil entfernen, Gruppe in keepHairGroups (Strip schont sie)
+//  • Alles andere (Modell, Farbe oder Eigenschaft geändert) → komplett mit echten Werten aufnehmen
 //
 // Hinweis: 'Default' als Farbwert wird NICHT verwendet – InventoryWear akzeptiert das nicht
 // und würde das Item unsichtbar/ungültig machen, was dann den Standard-Haar-Fallback auslöst.
@@ -3162,25 +3252,17 @@ function captureDefaultHair() {
 const _HAIR_COLOR_GROUP_NAMES = new Set(['HairColor','HairColorAccessory','HairColorUnder']);
 
 function _applyHairBaseline(items) {
-  if (!Object.keys(DEFAULT_HAIR).length) return { filteredItems: items, keepHairGroups: [] };
+  if (!DEFAULT_LOOKS.some(l => Object.keys(l).length)) return { filteredItems: items, keepHairGroups: [] };
   const filteredItems = [];
   const keepHairGroups = [];
   for (const item of items) {
     // Farb-Overlay-Gruppen immer in Profil aufnehmen – nie als "unverändert" werten,
     // damit die Ziel-Figur die korrekte Haarfarbe bekommt (auch bei Cross-Char-Anwendung).
-    if (_HAIR_COLOR_GROUP_NAMES.has(item.group)) {
-      filteredItems.push(item);
-      continue;
-    }
-    const baseline = DEFAULT_HAIR[item.group];
-    if (!baseline) { filteredItems.push(item); continue; }
-    const sameName   = baseline.name === item.asset;
-    const sameColors = _colorsEqual(baseline.colors, item.colors);
-    if (sameName && sameColors) {
+    if (!_HAIR_COLOR_GROUP_NAMES.has(item.group) && _passtZumStandard(item)) {
       // Exakt unverändert → Strip schont diese Gruppe, Profil braucht sie nicht
       keepHairGroups.push(item.group);
     } else {
-      // Modell oder Farbe vom Curse verändert → komplett mit echten Farben speichern
+      // Neu oder vom Curse verändert → komplett mit echten Werten speichern
       filteredItems.push(item);
     }
   }
@@ -9920,13 +10002,13 @@ function _lscgMerge(ziel, quelle) {
       ziel[mk] = entry; neu += (entry.versions || []).length; continue;
     }
     if (!Array.isArray(cur.versions)) cur.versions = [];
-    const bekannt = new Set(cur.versions.map(v => v.fingerprint ?? v.code));
+    const bekannt = new Set(cur.versions.map(v => v.fingerprint || v.code));
     for (const v of (entry.versions || [])) {
-      const id = v.fingerprint ?? v.code;
-      if (id != null && bekannt.has(id)) continue;
+      const id = v.fingerprint || v.code;
+      if (id && bekannt.has(id)) continue;
       if (!v.ts) v.ts = Date.now();
       cur.versions.push(v);
-      if (id != null) bekannt.add(id);
+      if (id) bekannt.add(id);
       neu++;
     }
     if (!cur.name && entry.name) cur.name = entry.name;
@@ -10771,10 +10853,10 @@ function importLscgOutfits() {
       }
       let versionen = 0, neu = 0, ohneBild = 0;
       for (const [mk, e] of Object.entries(ziel)) {
-        const bekannt = new Set((LSCG_DB[mk]?.versions || []).map(v => v.fingerprint ?? v.code));
+        const bekannt = new Set((LSCG_DB[mk]?.versions || []).map(v => v.fingerprint || v.code));
         for (const v of (e?.versions || [])) {
           versionen++;
-          if (!bekannt.has(v.fingerprint ?? v.code)) neu++;
+          if (!bekannt.has(v.fingerprint || v.code)) neu++;
           if (v.fingerprint && !_hatBild('lscg', mk + '|' + v.fingerprint)) ohneBild++;
         }
       }
@@ -10881,6 +10963,7 @@ function importAllData() {
         if (d.lscgDB) { lscgNeu = _lscgMerge(LSCG_DB, d.lscgDB); _saveLscgDB(); }
         if (d.lscgSlots)          { Object.assign(_lscgSlots, d.lscgSlots); _saveLscgSlots(); }
         // Screenshots (lscg/profile/wheel) wurden schon beim Lesen ergaenzt – _bildEinspieler
+        if (Array.isArray(d.lscgFavs)) { d.lscgFavs.forEach(k => _osFavs.add(k)); idbSet(LSCG_FAV_KEY, [..._osFavs]); }
         if (d.profileFavs)        { d.profileFavs.forEach(k => PROFILE_FAVS.add(k)); _kleinSpeichern('BC_PROFILE_FAVS_v1', PROFILE_FAVS); }
         if (Array.isArray(d.mbsWheel)) {
           _mbsMerge(_mbsWheelData, d.mbsWheel);
@@ -13404,67 +13487,127 @@ function _rebuildFpMapFromSlots() {
   }
 }
 
-// ── Export / Import ───────────────────────────────────────────
+// ── Export / Import je Bereich (nur LSCG-Outfits bzw. nur MBS Wheel) ─────────
+// Eigene Datei nur mit diesem Bereich samt Bildern, aufgebaut wie das Gesamt-Backup (nur dessen Felder): so liest sie auch
+// "Gesamt-Backup einspielen", und große Dateien werden stückweise gelesen. Dieselben Funktionen nutzen der jeweilige Tab
+// und Einstellungen → Einzelne Bereiche. Beim Import wird nur ergänzt.
+const _BEREICH_FELDER = {
+  lscg:  ['lscgDB', 'lscgFavs', 'lscgOutfitFavs', 'lscgScreenshots'],
+  wheel: ['mbsWheel', 'mbsWheelFavs', 'mbsWheelOutfitFavs', 'mbsWheelShots'],
+};
+function _bereichGeladen(art) { return art === 'lscg' ? _lscgLoaded : _mbsWheelLoaded; }
+
+// Schreibt die Bereichsdatei. daten() und meldung() laufen, während die Bilder geliehen sind.
+async function _bereichSpeichern(art, titel, dateiname, daten, meldung) {
+  if (!_bereichGeladen(art)) { showStatus('⏳ ' + titel + ' werden noch geladen – bitte gleich noch einmal versuchen', 'info'); return; }
+  // Die Datei enthält alle Bilder des Bereichs → das Archiv für die Dauer des Exports leihen (danach wieder frei)
+  if (!_bildFertig[art]) showStatus('⏳ Die Bilder werden geladen – der Export wartet darauf…', 'info');
+  const leihe = await bilderAusleihen([art]);
+  try {
+    if (!leihe.ok && !confirm('Nicht alle Bilder konnten gelesen werden – der Export wäre unvollständig.\n\nTrotzdem exportieren?')) return;
+    const payload = Object.assign({ _meta: { exportedAt: new Date().toISOString(), version: 4, tool: 'BC Konfigurator – ' + titel, bereich: art } }, daten());
+    // Stückweise statt ein Riesen-String (V8-Grenze ~512 MB, die Bilder allein liegen darüber)
+    const blob = new Blob(_jsonParts(payload), { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = dateiname + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    showStatus(meldung(), 'success');
+  } catch (e) { showStatus('❌ Export fehlgeschlagen: ' + e.message, 'error'); }
+  finally { leihe.zurueck(); }
+}
+
+// Beim Lesen großer Dateien behalten: nur die Felder des Bereichs (auch unter daten/geaendert/komplett) und die früheren Tab-Formate
+function _bereichPfad(art) {
+  const felder = _BEREICH_FELDER[art].concat('_meta', art === 'wheel' ? ['type', 'data', 'favs', 'outfitFavs', 'shots'] : []);
+  return p => {
+    const rest = p.replace(/^(?:daten|geaendert|komplett)(?:\.|$)/, '');
+    if (!rest) return true;
+    const kopf = rest.split(/[.[]/)[0];
+    return felder.includes(kopf) || (art === 'lscg' && /^\d+$/.test(kopf));
+  };
+}
+
+// Liest eine Datei für einen Bereich: Bereichsdatei, Gesamt-/Auto-Backup oder das frühere Format des Tabs.
+// Bilder gehen an den Einspieler (nur ergänzen). null = nicht lesbar für diesen Bereich.
+async function _bereichLesen(file, art, bilder) {
+  let d = null;
+  if (!(file.size > 100 * 1024 * 1024)) {
+    try { d = JSON.parse(await file.text()); }
+    catch (e) { if (!(e instanceof RangeError)) throw e; }
+  }
+  if (!d) d = await _backupDateiParsen(file, (fertig, gesamt) => {
+    if (gesamt) showStatus('⏳ Datei wird gelesen… ' + Math.floor(fertig / gesamt * 100) + '%', 'info');
+  }, bilder, _bereichPfad(art));
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+  if (d._meta) {
+    const sammler = _backupSammler();
+    sammler.add(d);
+    d = sammler.ergebnis();
+  } else if (art === 'wheel') {
+    if (d.type === 'BCU_WHEEL_OUTFIT') return d;
+    if (d.type !== 'BCU_WHEEL_DB' || !Array.isArray(d.data)) return null;
+    d = { mbsWheel: d.data, mbsWheelFavs: d.favs, mbsWheelOutfitFavs: d.outfitFavs, mbsWheelShots: d.shots };
+  } else {
+    d = { lscgDB: d };
+  }
+  const teil = {};
+  for (const k of _BEREICH_FELDER[art]) if (d[k]) teil[k] = d[k];
+  await _bilderAbzweigen(teil, bilder);
+  await bilder.flush();
+  return teil;
+}
+
+function _bereichDateiWaehlen(art, titel, einspielen) {
+  const input  = document.createElement('input');
+  input.type   = 'file';
+  input.accept = '.json,application/json';
+  input.onchange = async function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      // Erst wenn Bestand und Bild-Schlüssel bekannt sind, lässt sich sicher "nur ergänzen"
+      if (!_bereichGeladen(art) || !_bildExistenzSicher(art)) {
+        showStatus('⏳ ' + titel + ' werden noch geladen – bitte gleich noch einmal versuchen', 'info');
+        return;
+      }
+      const bilder = _bildEinspieler();
+      const teil = await _bereichLesen(file, art, bilder);
+      await einspielen(teil, bilder.neu[art]);
+    } catch (err) {
+      showStatus('❌ Import fehlgeschlagen: ' + err.message, 'error');
+    }
+  };
+  input.click();
+}
+
 function exportLscgDB() {
   const chars = Object.keys(LSCG_DB).length;
-  if (!chars) { showStatus('⚠️ Keine LSCG Outfits zum Exportieren', 'info'); return; }
-  const data = JSON.stringify(LSCG_DB, null, 2);
-  const blob = new Blob([data], { type: 'application/json' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
-  a.href     = url;
-  a.download = 'lscg_outfits_' + new Date().toISOString().slice(0, 10) + '.json';
-  a.click();
-  URL.revokeObjectURL(url);
-  let versions = 0;
-  for (const e of Object.values(LSCG_DB)) versions += (e.versions?.length ?? 0);
-  showStatus('✅ Export: ' + chars + ' Chars, ' + versions + ' Versionen', 'success');
+  if (!chars && _lscgLoaded) { showStatus('⚠️ Keine LSCG Outfits zum Exportieren', 'info'); return; }
+  return _bereichSpeichern('lscg', 'LSCG-Outfits', 'lscg_outfits_',
+    () => ({ lscgDB: LSCG_DB, lscgFavs: [..._osFavs], lscgOutfitFavs: [..._osOutfitFavs], lscgScreenshots: LSCG_SCREENSHOTS }),
+    () => {
+      const versionen = Object.values(LSCG_DB).reduce((n, e) => n + (e.versions?.length ?? 0), 0);
+      return '✅ Export: ' + chars + ' Chars, ' + versionen + ' Versionen, ' + Object.keys(LSCG_SCREENSHOTS).length + ' Bilder';
+    });
 }
 
 function importLscgDB() {
-  const input    = document.createElement('input');
-  input.type     = 'file';
-  input.accept   = '.json,application/json';
-  input.onchange = function(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(ev) {
-      try {
-        const imported = JSON.parse(ev.target.result);
-        if (typeof imported !== 'object' || Array.isArray(imported))
-          { showStatus('❌ Ungültiges Format', 'error'); return; }
-        let added = 0, vAdded = 0;
-        for (const [mk, entry] of Object.entries(imported)) {
-          if (!entry?.versions || !Array.isArray(entry.versions)) continue;
-          if (!LSCG_DB[mk]) {
-            LSCG_DB[mk] = { name: entry.name ?? mk, nickname: entry.nickname ?? null, versions: [] };
-            added++;
-          } else {
-            LSCG_DB[mk].name     = entry.name     ?? LSCG_DB[mk].name;
-            LSCG_DB[mk].nickname = entry.nickname ?? LSCG_DB[mk].nickname;
-          }
-          const existing = LSCG_DB[mk];
-          for (const v of entry.versions) {
-            const fp  = v.fingerprint;
-            const dup = fp ? existing.versions.find(function(ev){ return ev.fingerprint === fp; }) : null;
-            // Fehlender/0-Zeitstempel → jetzt, sonst zeigt die UI 01.01.1970
-            if (!dup) { if (!v.ts) v.ts = Date.now(); existing.versions.push(v); vAdded++; }
-          }
-          if (existing.versions.length > LSCG_MAX_VERSIONS)
-            existing.versions = existing.versions.slice(-LSCG_MAX_VERSIONS);
-          _dedupeVersions(existing);
-        }
-        _saveLscgDB();
-        renderOutfitScanTab();
-        showStatus('✅ Import: +' + added + ' neue Chars, +' + vAdded + ' Versionen', 'success');
-      } catch(err) {
-        showStatus('❌ Import-Fehler: ' + err.message, 'error');
-      }
-    };
-    reader.readAsText(file);
-  };
-  input.click();
+  _bereichDateiWaehlen('lscg', 'LSCG-Outfits', async function(teil, bilderNeu) {
+    const quelle = Object.fromEntries(Object.entries(teil?.lscgDB || {}).filter(([, e]) => e && Array.isArray(e.versions)));
+    if (!Object.keys(quelle).length && !bilderNeu) { showStatus('❌ Keine LSCG-Outfits in der Datei', 'error'); return; }
+    for (const [mk, e] of Object.entries(quelle)) if (!e.name) e.name = mk;
+    const neueChars = Object.keys(quelle).filter(mk => !LSCG_DB[mk]).length;
+    const neu = _lscgMerge(LSCG_DB, quelle);   // nur ergänzen: nichts Vorhandenes wird ersetzt oder entfernt
+    if (teil.lscgFavs?.length) { teil.lscgFavs.forEach(k => _osFavs.add(k)); idbSet(LSCG_FAV_KEY, [..._osFavs]); }
+    if (teil.lscgOutfitFavs?.length) { teil.lscgOutfitFavs.forEach(k => _osOutfitFavs.add(k)); idbSet(LSCG_OUTFIT_FAV_KEY, [..._osOutfitFavs]); }
+    if (await idbSet(LSCG_IDB_KEY, LSCG_DB) === false) return;   // der Speicherfehler wird von der Speicher-Funktion gemeldet
+    if (_activeTab === 'outfit-scan') renderOutfitScanTab();
+    showStatus('✅ Import: +' + neueChars + ' neue Chars, +' + neu + ' Versionen' + (bilderNeu ? ', +' + bilderNeu + ' Bilder' : ''), 'success');
+  });
 }
 
 // ══════════════════════════════════════════════════════
@@ -14917,75 +15060,36 @@ async function mbsWheelClearAllShots() {
   showStatus('🖼️ ' + n + ' Bilder gelöscht', 'success');
 }
 
-// ── Komplette Wheel-DB als Datei exportieren / importieren (wie LSCG) ─────────
-async function mbsWheelExportDB() {
-  if (!_mbsWheelData.length) { showStatus('❌ Nichts zum Exportieren', 'error'); return; }
-  // Die Datei enthält alle Wheel-Bilder → das ganze Archiv für die Dauer des Exports leihen (danach wieder frei)
-  if (!_bildFertig.wheel) showStatus('⏳ Die Wheel-Bilder werden geladen – der Export wartet darauf…', 'info');
-  const leihe = await bilderAusleihen(['wheel']);
-  try {
-    if (!leihe.ok && !confirm('Nicht alle Wheel-Bilder konnten gelesen werden – der Export wäre unvollständig.\n\nTrotzdem exportieren?')) return;
-    const payload = {
-      type: 'BCU_WHEEL_DB', v: 1,
-      exportedAt: new Date().toISOString(),
-      data:       _mbsWheelData,
-      favs:       [..._mbsWheelFavs],
-      outfitFavs: [..._mbsWheelOutfitFavs],
-      shots:      _mbsWheelShots,
-    };
-    // Stückweise statt ein Riesen-String (V8-Grenze ~512 MB, die Bilder allein liegen darüber)
-    const blob = new Blob(_jsonParts(payload), { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'MBS_Wheel_' + new Date().toISOString().slice(0, 10) + '.json';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(a.href);
-    const outfits = _mbsWheelData.reduce((s,r)=>s+r.outfits.length,0);
-    showStatus('📤 Export: ' + _mbsWheelData.length + ' Spieler, ' + outfits + ' Outfits, ' + Object.keys(_mbsWheelShots).length + ' Bilder', 'success');
-  } catch(e) { showStatus('❌ Export fehlgeschlagen: ' + e.message, 'error'); }
-  finally { leihe.zurueck(); }
+// ── Komplette Wheel-DB als Datei exportieren / importieren (gemeinsame Bereichs-Helfer, siehe LSCG) ─────────
+function mbsWheelExportDB() {
+  if (!_mbsWheelData.length && _mbsWheelLoaded) { showStatus('❌ Nichts zum Exportieren', 'error'); return; }
+  return _bereichSpeichern('wheel', 'MBS Wheel', 'MBS_Wheel_',
+    () => ({ mbsWheel: _mbsWheelData, mbsWheelFavs: [..._mbsWheelFavs], mbsWheelOutfitFavs: [..._mbsWheelOutfitFavs], mbsWheelShots: _mbsWheelShots }),
+    () => {
+      const outfits = _mbsWheelData.reduce((s, r) => s + r.outfits.length, 0);
+      return '📤 Export: ' + _mbsWheelData.length + ' Spieler, ' + outfits + ' Outfits, ' + Object.keys(_mbsWheelShots).length + ' Bilder';
+    });
 }
 
 function mbsWheelImportDB() {
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = '.json';
-  inp.onchange = e => {
-    const rd = new FileReader();
-    rd.onload = ev => {
-      try {
-        const d = JSON.parse(ev.target.result);
-        if (d.type === 'BCU_WHEEL_OUTFIT') { _mbsImportOutfitObj(d); return; }
-        if (d.type !== 'BCU_WHEEL_DB' || !Array.isArray(d.data)) {
-          showStatus('❌ Keine gültige Wheel-Export-Datei', 'error');
-          return;
-        }
-        // Nur ergänzen: unbekannte Spieler kommen dazu, bei bekannten nur die Outfits, die noch fehlen. Nichts
-        // Vorhandenes wird ersetzt (Wheel-Outfits lassen sich nicht neu scannen).
-        const bekannte = new Set(_mbsWheelData.map(x => _mbsNum(x.memberNumber)));
-        const added = new Set(d.data.filter(r => r && !bekannte.has(_mbsNum(r.memberNumber))).map(r => _mbsNum(r.memberNumber))).size;
-        const updated = _mbsMerge(_mbsWheelData, d.data);   // = neue Outfits
-        if (d.favs)       d.favs.forEach(k => _mbsWheelFavs.add(_mbsNum(k)));
-        if (d.outfitFavs) d.outfitFavs.forEach(k => _mbsWheelOutfitFavs.add(k));
-        if (d.shots) {
-          for (const [fp, img] of Object.entries(d.shots)) {
-            // Nur ergänzen: ein vorhandenes Bild – auch eines, das nur noch nicht geladen ist – wird nie ersetzt
-            if (!_hatBild('wheel', fp)) _mbsWheelShots[fp] = img;
-          }
-        }
-        _saveMbsWheelData();
-        _saveMbsWheelFavs();
-        _saveMbsWheelOutfitFavs();
-        _saveMbsWheelShots();
-        _updateWheelTabBadge();
-        _renderMbsWheelTab();
-        showStatus('📥 Import: ' + added + ' neue Spieler, ' + updated + ' neue Outfits ergänzt (vorhandenes bleibt unverändert)', 'success');
-      } catch(err) { showStatus('❌ Import fehlgeschlagen: ' + err.message, 'error'); }
-    };
-    rd.readAsText(e.target.files[0]);
-  };
-  inp.click();
+  _bereichDateiWaehlen('wheel', 'Wheel-Outfits', async function(teil, bilderNeu) {
+    if (teil?.type === 'BCU_WHEEL_OUTFIT') { _mbsImportOutfitObj(teil); return; }
+    const daten = Array.isArray(teil?.mbsWheel) ? teil.mbsWheel : (bilderNeu ? [] : null);
+    if (!daten) { showStatus('❌ Keine gültige Wheel-Export-Datei', 'error'); return; }
+    // Nur ergänzen: unbekannte Spieler kommen dazu, bei bekannten nur die Outfits, die noch fehlen. Nichts
+    // Vorhandenes wird ersetzt (Wheel-Outfits lassen sich nicht neu scannen).
+    const bekannte = new Set(_mbsWheelData.map(x => _mbsNum(x.memberNumber)));
+    const added = new Set(daten.filter(r => r && !bekannte.has(_mbsNum(r.memberNumber))).map(r => _mbsNum(r.memberNumber))).size;
+    const updated = _mbsMerge(_mbsWheelData, daten);   // = neue Outfits
+    if (teil.mbsWheelFavs)       teil.mbsWheelFavs.forEach(k => _mbsWheelFavs.add(_mbsNum(k)));
+    if (teil.mbsWheelOutfitFavs) teil.mbsWheelOutfitFavs.forEach(k => _mbsWheelOutfitFavs.add(k));
+    _saveMbsWheelData();
+    _saveMbsWheelFavs();
+    _saveMbsWheelOutfitFavs();
+    _updateWheelTabBadge();
+    if (_activeTab === 'lscg-wheel') _renderMbsWheelTab();
+    showStatus('📥 Import: ' + added + ' neue Spieler, ' + updated + ' neue Outfits ergänzt (vorhandenes bleibt unverändert)', 'success');
+  });
 }
 
 function _updateWheelTabBadge() {

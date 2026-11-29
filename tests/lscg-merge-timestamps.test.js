@@ -94,22 +94,19 @@ describe('importLscgDB setzt fehlende Zeitstempel auf Date.now()', () => {
       inputStub = { click() {} };
       return inputStub;
     };
-    ctx.FileReader = class {
-      readAsText(file) {
-        this.onload({ target: { result: file.text } });
-      }
-    };
+    evalIn(ctx, '_lscgLoaded = true; _bildExistenzSicher = function () { return true; }; _screenshotFlush = async function () { return true; }; idbSet = async function () { return true; };');
   });
 
-  function runImport(payload) {
+  async function runImport(payload) {
     ctx.importLscgDB();
-    inputStub.onchange({ target: { files: [{ text: JSON.stringify(payload) }] } });
+    const text = JSON.stringify(payload);
+    await inputStub.onchange({ target: { files: [{ size: text.length, text: async () => text }] } });
     return evalIn(ctx, 'JSON.parse(JSON.stringify(LSCG_DB))');
   }
 
-  it('füllt ts für einen neuen Char ohne ts', () => {
+  it('füllt ts für einen neuen Char ohne ts', async () => {
     const before = Date.now();
-    const db = runImport({ '55': { name: 'Cleo', versions: [{ code: 'c', fingerprint: 'FC' }] } });
+    const db = await runImport({ '55': { name: 'Cleo', versions: [{ code: 'c', fingerprint: 'FC' }] } });
     const after = Date.now();
     const ts = db['55'].versions[0].ts;
     expect(ts).toBeGreaterThanOrEqual(before);
@@ -117,10 +114,10 @@ describe('importLscgDB setzt fehlende Zeitstempel auf Date.now()', () => {
     expect(new Date(ts).getFullYear()).toBeGreaterThanOrEqual(2026);
   });
 
-  it('füllt ts für eine gepushte Version mit ts 0 in bestehendem Char, lässt vorhandene Version unangetastet', () => {
+  it('füllt ts für eine gepushte Version mit ts 0 in bestehendem Char, lässt vorhandene Version unangetastet', async () => {
     evalIn(ctx, "LSCG_DB = {'55': {name:'Cleo', nickname:null, versions:[{code:'a', fingerprint:'FA', ts: 5000}]}}");
     const before = Date.now();
-    const db = runImport({ '55': { name: 'Cleo', versions: [{ code: 'b', fingerprint: 'FB', ts: 0 }] } });
+    const db = await runImport({ '55': { name: 'Cleo', versions: [{ code: 'b', fingerprint: 'FB', ts: 0 }] } });
     const after = Date.now();
     expect(db['55'].versions.length).toBe(2);
     expect(db['55'].versions[1].ts).toBeGreaterThanOrEqual(before);
@@ -128,8 +125,8 @@ describe('importLscgDB setzt fehlende Zeitstempel auf Date.now()', () => {
     expect(db['55'].versions[0].ts).toBe(5000);
   });
 
-  it('überschreibt ein bereits vorhandenes ts beim Import nie', () => {
-    const db = runImport({ '55': { name: 'Cleo', versions: [{ code: 'c', fingerprint: 'FC', ts: 1234567890 }] } });
+  it('überschreibt ein bereits vorhandenes ts beim Import nie', async () => {
+    const db = await runImport({ '55': { name: 'Cleo', versions: [{ code: 'c', fingerprint: 'FC', ts: 1234567890 }] } });
     expect(db['55'].versions[0].ts).toBe(1234567890);
   });
 });

@@ -1685,6 +1685,8 @@ window.CurseScanner = (() => {
                   difficulty: item.Difficulty ?? null,
                   // Body groups: apply as patch only (item already exists on character)
                   _bodyOnly:  _BODY_PROP_GROUPS.has(gn) ? true : undefined,
+                  // Körper (Aussehen, keine Kleidung) – für die Standard-Looks im Tool
+                  koerper:    (item.Asset.Group.Category === 'Appearance' && !item.Asset.Group.Clothing) || undefined,
                 };
               });
 
