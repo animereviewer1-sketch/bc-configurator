@@ -477,9 +477,11 @@ try { PROFILES = JSON.parse(localStorage.getItem('BC_PROFILES_v11') || '{}'); } 
 // Zwischenzeit angelegtes Profil darf nicht verlorengehen. Bei gleichem
 // Namen gewinnt die IndexedDB – sie ist der Primaerspeicher, der Wert im
 // Arbeitsspeicher stammt an dieser Stelle nur aus dem localStorage-Spiegel.
-idbGet('BC_PROFILES_v12').then(d => {
-  if (d && typeof d === 'object' && Object.keys(d).length) PROFILES = { ...PROFILES, ...d };
+const _profileLadung = idbGet('BC_PROFILES_v12').then(d => {
+  const da = !!(d && typeof d === 'object' && Object.keys(d).length);
+  if (da) PROFILES = { ...PROFILES, ...d };
   _ladeMarke('Profile geladen');
+  return da;   // false = nichts aus der Datenbank (leer oder Lesefehler)
 });
 // Speichert Profile in IDB (primär) + localStorage (Fallback)
 /* -- Gebuendeltes Speichern -----------------------------------------------
@@ -2157,7 +2159,11 @@ function _outfitCodeBauen(opts) {
   }
   // Standard-Haar Fallback (nur du selbst): Haargruppen, die das Profil nicht setzt. Das gerade getragene Standard-Haar wird
   // vor dem Strip gemerkt – so kommt nach Standard 2 oder 3 nicht das Haar aus Standard 1 zurück.
-  const rueckfall = isOther ? [] : _standardHaarRueckfall().filter(([g]) => !OUTFIT.some(i => i.group === g));
+  // Bringt das Outfit eigene Haare mit, kommen nur die Gruppen zurück, die beim Speichern als Standard herausgefallen sind
+  // (keepHairGroups) – sonst läge dein Standard-Haar über den Haaren des Looks.
+  const eigeneHaare = OUTFIT.some(i => _istHaarModell(i.group));
+  const rueckfall = isOther ? [] : _standardHaarRueckfall()
+    .filter(([g]) => !OUTFIT.some(i => i.group === g) && (!eigeneHaare || _khg.includes(g)));
   if (rueckfall.length) {
     const fb64 = btoa(unescape(encodeURIComponent(JSON.stringify(rueckfall))));
     code += 'const _STD=JSON.parse(decodeURIComponent(escape(atob(' + JSON.stringify(fb64) + '))));\n'
@@ -3070,14 +3076,14 @@ function _profilBildAktualisieren(name) {
 const _STANDARD_LOOK_KEYS = ['BC_DEFAULT_HAIR_v1', 'BC_DEFAULT_HAIR_2_v1', 'BC_DEFAULT_HAIR_3_v1'];
 let DEFAULT_LOOKS = _STANDARD_LOOK_KEYS.map(() => ({})); // je Platz { groupName: { name, colors, property? } }
 
-_STANDARD_LOOK_KEYS.forEach(async (key, platz) => {
+const _standardLadung = Promise.all(_STANDARD_LOOK_KEYS.map(async (key, platz) => {
   const d = await idbGet(key);
   if (d && typeof d === 'object') {
     DEFAULT_LOOKS[platz] = d;
     console.log('[BCK] Standard ' + (platz + 1) + ' geladen:', Object.keys(d));
     _renderDefaultHairList();
   }
-});
+}));
 
 // Erkennt Haargruppen anhand des Gruppennamens
 function _isHairGroupName(gn) {
@@ -3106,15 +3112,22 @@ function _eigenschaftNorm(p) {
   return JSON.stringify(Object.keys(p || {}).filter(k => k !== 'Expression').sort().map(k => [k, p[k]]));
 }
 
+// Gleicht das Teil dem Eintrag eines Standard-Looks (Modell, Farbe, Eigenschaft)?
+function _gleichtStandardTeil(b, item) {
+  if (!b || b.name !== item.asset || !_colorsEqual(b.colors, item.colors)) return false;
+  // Alte Standard-Haare haben keine Eigenschaften gespeichert: dort zählen nur Modell und Farbe
+  if (!('property' in b) && !item._bodyOnly) return true;
+  return _eigenschaftNorm(b.property) === _eigenschaftNorm(item.property);
+}
+
 // Steckt das Teil unverändert in einem der Standard-Looks?
 function _passtZumStandard(item) {
-  return DEFAULT_LOOKS.some(look => {
-    const b = look[item.group];
-    if (!b || b.name !== item.asset || !_colorsEqual(b.colors, item.colors)) return false;
-    // Alte Standard-Haare haben keine Eigenschaften gespeichert: dort zählen nur Modell und Farbe
-    if (!('property' in b) && !item._bodyOnly) return true;
-    return _eigenschaftNorm(b.property) === _eigenschaftNorm(item.property);
-  });
+  return DEFAULT_LOOKS.some(look => _gleichtStandardTeil(look[item.group], item));
+}
+
+// Haar-Modellgruppen: ohne Haarschmuck und ohne Farb-Überlagerungen
+function _istHaarModell(gn) {
+  return _isHairGroupName(gn) && !/hairaccessory/i.test(gn) && !_HAIR_COLOR_GROUP_NAMES.has(gn);
 }
 
 // Haargruppen, die beim Anwenden auf dich nachgelegt werden, wenn sie leer blieben: nur solche, die in JEDEM gefüllten
@@ -3268,6 +3281,58 @@ function _applyHairBaseline(items) {
   }
   return { filteredItems, keepHairGroups };
 }
+
+// ── Einmalige Bereinigung: eingeschriebene Standard-Frisuren ────────────────
+// Vor den drei Standard-Looks kannte das Speichern nur einen Standard: trug man einen anderen, landete dessen komplette Frisur
+// im Profil. Sie wird einmal wieder herausgenommen – nur, wenn ALLE Haarteile eines Standards unverändert im Profil stecken
+// (mindestens zwei, davon eines mit eigener Farbe; sonst träfe es auch Profile mit bloßem "HairNone" oder Standardfarben).
+// Ergebnis wie bei einem heutigen Speichern: Teile raus, Gruppen in keepHairGroups. Die Originale werden vorher gesichert.
+const _HAAR_SICHERUNG_KEY = 'BC_PROFIL_HAARE_SICHERUNG_v1';   // { ts, fertig, profile: { Name: { items, keepHairGroups } } }
+
+// Gruppen der Standard-Frisuren, die komplett im Profil stecken
+function _eingeschriebeneStandardHaare(profile) {
+  const items = profile?.items || [];
+  const gruppen = new Set();
+  for (const look of DEFAULT_LOOKS) {
+    const haare = Object.keys(look).filter(_istHaarModell);
+    if (haare.length < 2 || !haare.some(g => look[g].name !== 'HairNone' && _farbeNorm(look[g].colors) !== 'default')) continue;
+    if (haare.every(g => items.some(i => i.group === g && _gleichtStandardTeil(look[g], i)))) haare.forEach(g => gruppen.add(g));
+  }
+  return [...gruppen];
+}
+
+// Liefert die Zahl der bereinigten Profile. Abgehakt wird erst, wenn Sicherung und Profile wirklich gespeichert sind.
+async function _standardHaareEinmaligBereinigen() {
+  const alt = await idbGetStreng(_HAAR_SICHERUNG_KEY);
+  if (alt?.fertig) return 0;
+  const treffer = Object.entries(PROFILES)
+    .map(([name, p]) => [name, p, _eingeschriebeneStandardHaare(p)])
+    .filter(t => t[2].length);
+  if (!treffer.length) return 0;
+  const sicherung = { ts: Date.now(), fertig: false, profile: {} };
+  for (const [name, p] of treffer) sicherung.profile[name] = { items: p.items, keepHairGroups: p.keepHairGroups ?? null };
+  Object.assign(sicherung.profile, alt?.profile);   // nach einem abgebrochenen Lauf zählt das erste Original
+  if (await idbSet(_HAAR_SICHERUNG_KEY, sicherung) !== true) return 0;
+  for (const [name, p, gruppen] of treffer) {
+    PROFILES[name] = {
+      ...p,
+      items: p.items.filter(i => !(gruppen.includes(i.group) && _passtZumStandard(i))),
+      keepHairGroups: [...new Set([...(p.keepHairGroups || []), ...gruppen])],
+    };
+  }
+  if (await idbSet('BC_PROFILES_v12', PROFILES) !== true) return 0;
+  _saveProfiles();
+  await idbSet(_HAAR_SICHERUNG_KEY, { ...sicherung, fertig: true });
+  console.log('[BCK] Standard-Haare einmalig entfernt aus:', treffer.map(t => t[0]));
+  showStatus('🧹 Einmalig: eingeschriebene Standard-Haare aus ' + treffer.length + ' Profilen entfernt (Originale gesichert)', 'success');
+  if (_activeTab === 'outfit') renderProfileList();
+  return treffer.length;
+}
+
+// Erst wenn Profile und Standards aus der Datenbank da sind
+Promise.all([_profileLadung, _standardLadung])
+  .then(([profileDa]) => profileDa ? _standardHaareEinmaligBereinigen() : 0)
+  .catch(e => console.warn('[BCK] Haar-Bereinigung:', e));
 
 // ── Spiel-Server-Wächter: laufende Abläufe bei DC pausieren ─────────────────
 // Verliert BC die Verbindung zum Server ("Server connection lost" → Relog),
