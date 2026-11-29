@@ -3279,26 +3279,32 @@ function _applyHairBaseline(items) {
       filteredItems.push(item);
     }
   }
-  return { filteredItems, keepHairGroups };
+  if (!_hatEigenesVorderhaar(items)) return { filteredItems, keepHairGroups, ponyWeg: false };
+  // Bei eigenem Vorderhaar läge dein Standard-Pony nur obendrauf: er fällt heraus, ohne als "behalten" vermerkt zu werden
+  const behalten = keepHairGroups.filter(g => !/前发|^HairFront/.test(g));
+  return { filteredItems, keepHairGroups: behalten, ponyWeg: behalten.length < keepHairGroups.length };
 }
 
-// ── Einmalige Bereinigung: eingeschriebene Standard-Frisuren ────────────────
-// Vor den drei Standard-Looks kannte das Speichern nur einen Standard: trug man einen anderen, landete dessen komplette Frisur
-// im Profil. Sie wird einmal wieder herausgenommen – nur, wenn ALLE Haarteile eines Standards unverändert im Profil stecken
-// (mindestens zwei, davon eines mit eigener Farbe; sonst träfe es auch Profile mit bloßem "HairNone" oder Standardfarben).
-// Ergebnis wie bei einem heutigen Speichern: Teile raus, Gruppen in keepHairGroups. Die Originale werden vorher gesichert.
-const _HAAR_SICHERUNG_KEY = 'BC_PROFIL_HAARE_SICHERUNG_v1';   // { ts, fertig, profile: { Name: { items, keepHairGroups } } }
+// Bringt der Look ein eigenes Vorderhaar mit (ein Modell, das in keinem Standard steckt – z. B. durch einen Curse)?
+function _hatEigenesVorderhaar(items) {
+  const standard = DEFAULT_LOOKS.map(l => l.HairFront?.name).filter(Boolean);
+  return standard.length > 0 && items.some(i => i.group === 'HairFront' && i.asset !== 'HairNone' && !standard.includes(i.asset));
+}
 
-// Gruppen der Standard-Frisuren, die komplett im Profil stecken
+// ── Einmalige Bereinigung: eingeschriebenes Standard-Haar ───────────────────
+// Vor den drei Standard-Looks kannte das Speichern nur einen Standard: trug man einen anderen, landete sein Haar im Profil –
+// ganz oder nur ein Teil. Erkannt wird das an einem unveränderten Standard-Haar mit eigener Farbe (nicht "HairNone", nicht
+// Standardfarbe – damit gibt es Hunderte ältere Profile, die so bleiben). Das Ergebnis entspricht einem heutigen Speichern
+// (nur die Haare, Körper und Kleidung bleiben). Die Originale werden vorher gesichert.
+const _HAAR_SICHERUNG_KEY = 'BC_PROFIL_HAARE_SICHERUNG_v2';   // { ts, fertig, profile: { Name: { items, keepHairGroups } } }; v1 = erster Lauf, bleibt liegen
+
+// Was aus dem Profil herausgehört: { raus: [Teile], keep: [Gruppen für keepHairGroups] } oder null
 function _eingeschriebeneStandardHaare(profile) {
-  const items = profile?.items || [];
-  const gruppen = new Set();
-  for (const look of DEFAULT_LOOKS) {
-    const haare = Object.keys(look).filter(_istHaarModell);
-    if (haare.length < 2 || !haare.some(g => look[g].name !== 'HairNone' && _farbeNorm(look[g].colors) !== 'default')) continue;
-    if (haare.every(g => items.some(i => i.group === g && _gleichtStandardTeil(look[g], i)))) haare.forEach(g => gruppen.add(g));
-  }
-  return [...gruppen];
+  if (profile?._temp) return null;   // Zwischenstand "Ursprungs-Outfit": dort gehört alles 1:1 hinein
+  const haare = (profile?.items || []).filter(i => _istHaarModell(i.group));
+  if (!haare.some(i => i.asset !== 'HairNone' && _farbeNorm(i.colors) !== 'default' && _passtZumStandard(i))) return null;
+  const { filteredItems, keepHairGroups } = _applyHairBaseline(haare);
+  return { raus: haare.filter(i => !filteredItems.includes(i)), keep: keepHairGroups };
 }
 
 // Liefert die Zahl der bereinigten Profile. Abgehakt wird erst, wenn Sicherung und Profile wirklich gespeichert sind.
@@ -3307,18 +3313,16 @@ async function _standardHaareEinmaligBereinigen() {
   if (alt?.fertig) return 0;
   const treffer = Object.entries(PROFILES)
     .map(([name, p]) => [name, p, _eingeschriebeneStandardHaare(p)])
-    .filter(t => t[2].length);
+    .filter(t => t[2]);
   if (!treffer.length) return 0;
   const sicherung = { ts: Date.now(), fertig: false, profile: {} };
   for (const [name, p] of treffer) sicherung.profile[name] = { items: p.items, keepHairGroups: p.keepHairGroups ?? null };
   Object.assign(sicherung.profile, alt?.profile);   // nach einem abgebrochenen Lauf zählt das erste Original
   if (await idbSet(_HAAR_SICHERUNG_KEY, sicherung) !== true) return 0;
-  for (const [name, p, gruppen] of treffer) {
-    PROFILES[name] = {
-      ...p,
-      items: p.items.filter(i => !(gruppen.includes(i.group) && _passtZumStandard(i))),
-      keepHairGroups: [...new Set([...(p.keepHairGroups || []), ...gruppen])],
-    };
+  for (const [name, p, { raus, keep }] of treffer) {
+    const neu = { ...p, items: p.items.filter(i => !raus.includes(i)) };
+    if (keep.length) neu.keepHairGroups = [...new Set([...(p.keepHairGroups || []), ...keep])];
+    PROFILES[name] = neu;
   }
   if (await idbSet('BC_PROFILES_v12', PROFILES) !== true) return 0;
   _saveProfiles();
@@ -7557,8 +7561,9 @@ function _fetchOutfitAndSave(ownerNum, defaultName, fallbackItems, afterSave) {
       }
       return;
     }
-    const { filteredItems, keepHairGroups } = _applyHairBaseline(items);
-    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, afterSave, !tgtNum);
+    const { filteredItems, keepHairGroups, ponyWeg } = _applyHairBaseline(items);
+    // ponyWeg: am Körper sitzt noch der Pony – das Bild entsteht dann erst vom gespeicherten Profil
+    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, afterSave, !tgtNum && !ponyWeg);
   };
 
   bcSend({ type: 'GET_CHAR_APPEARANCE', memberNum: tgtNum, reqId });
@@ -7576,8 +7581,8 @@ function scanOutfitAndSave() {
 
   _pendingOutfitSave[reqId] = function(items) {
     if (!items?.length) { showStatus('❌ Keine Items erhalten', 'error'); return; }
-    const { filteredItems, keepHairGroups } = _applyHairBaseline(items);
-    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, undefined, !tgtNum);
+    const { filteredItems, keepHairGroups, ponyWeg } = _applyHairBaseline(items);
+    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, undefined, !tgtNum && !ponyWeg);
     if (_activeTab === 'outfit') renderProfileList();   // die Antwort aus dem Spiel kommt asynchron – der Tab kann inzwischen verlassen sein
   };
 
