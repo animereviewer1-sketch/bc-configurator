@@ -1713,7 +1713,7 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
   display: flex; align-items: center; gap: 8px;
   padding: 5px 14px;
   font-size: .75rem; color: var(--text2);
-  cursor: pointer; user-select: none;
+  cursor: pointer; user-select: none; white-space: nowrap;
   border-radius: 0; transition: background 0.12s;
 }
 .cfp-row:hover { background: rgba(255,255,255,0.04); }
@@ -3369,6 +3369,10 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
           <label class="cfp-row" id="cfpl-fav"     ><input type="checkbox" id="fcb-fav"      onchange="toggleCurseFilter('fav')"      > ⭐ Favoriten</label>
           <label class="cfp-row" id="cfpl-outfit"  ><input type="checkbox" id="fcb-outfit"   onchange="toggleCurseFilter('outfit')"   > 👗 Outfit</label>
           <label class="cfp-row" id="cfpl-no-outfit"><input type="checkbox" id="fcb-no-outfit" onchange="toggleCurseFilter('no-outfit')"> ☐ Kein Outfit</label>
+        </div>
+        <div class="cfp-section">
+          <label class="cfp-row" id="cfpl-hat-profil" title="Zu diesem Eintrag gibt es ein Outfit im Tab Outfit &amp; Profile"><input type="checkbox" id="fcb-hat-profil" onchange="toggleCurseFilter('hat-profil')"> 💾 Hat Outfit in Profile</label>
+          <label class="cfp-row" id="cfpl-kein-profil" title="Zu diesem Eintrag gibt es noch kein Outfit im Tab Outfit &amp; Profile"><input type="checkbox" id="fcb-kein-profil" onchange="toggleCurseFilter('kein-profil')"> 🚫 Kein Outfit in Profile</label>
         </div>
       </div>
     </div>

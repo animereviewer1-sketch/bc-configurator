@@ -618,6 +618,7 @@ function _saveProfilesJetzt() {
 function _saveProfiles() {
   _sammelSpeicher.plane('profile', _saveProfilesJetzt);
   if (typeof _autoSync === 'function') _autoSync();
+  if (typeof _curseNachProfilAenderung === 'function') _curseNachProfilAenderung();
 }
 
 // ── Profile Screenshots (base64, per Profil-Name) ─────
@@ -2357,7 +2358,8 @@ function saveProfile() {
     return out;
   });
 
-  PROFILES[name] = { name, date: new Date().toLocaleDateString('de-DE'), items: stripped };
+  const curseKeys = PROFILES[name]?.curseKeys;   // Verknüpfung zu Craft & Curse bleibt beim Überschreiben
+  PROFILES[name] = { name, date: new Date().toLocaleDateString('de-DE'), items: stripped, ...(curseKeys ? { curseKeys } : {}) };
 
   try {
     _saveProfiles();
@@ -6417,8 +6419,8 @@ function _handleCurseData(data) {
 
 
 // ── CURSE FILTER STATE ───────────────────────────────
-// Multi-select; mutual exclusion: outfit ↔ {neu, no-outfit}
-const _curseActiveFilters = new Set();  // 'neu' | 'cursed' | 'fav' | 'outfit' | 'no-outfit'
+// Multi-select; mutual exclusion: outfit ↔ {neu, no-outfit}, hat-profil ↔ kein-profil
+const _curseActiveFilters = new Set();  // 'neu' | 'cursed' | 'fav' | 'outfit' | 'no-outfit' | 'hat-profil' | 'kein-profil'
 let _pendingExport = false;
 let _curseEntryMap = {};    // rowId → dbKey, for safe onclick
 let _curseOwnerData = {};   // ownerNum → { name, num, items[] } — für Lazy Row Rendering
@@ -6487,6 +6489,8 @@ function toggleCurseFilter(key) {
     } else if (key === 'neu' || key === 'no-outfit') {
       _curseActiveFilters.delete('outfit');
     }
+    if (key === 'hat-profil') _curseActiveFilters.delete('kein-profil');
+    if (key === 'kein-profil') _curseActiveFilters.delete('hat-profil');
   }
   _syncCurseFilterUI();
   renderCurseTab();
@@ -6496,7 +6500,7 @@ function _syncCurseFilterUI() {
   const hasOutfit   = _curseActiveFilters.has('outfit');
   const hasNeuOrNO  = _curseActiveFilters.has('neu') || _curseActiveFilters.has('no-outfit');
 
-  ['neu','cursed','fav','outfit','no-outfit'].forEach(k => {
+  ['neu','cursed','fav','outfit','no-outfit','hat-profil','kein-profil'].forEach(k => {
     const cb = document.getElementById('fcb-' + k);
     if (cb) cb.checked = _curseActiveFilters.has(k);
     // Grey out mutually exclusive options (not the checked ones)
@@ -6505,6 +6509,8 @@ function _syncCurseFilterUI() {
       let disabled = false;
       if (k === 'outfit'   && hasNeuOrNO && !hasOutfit) disabled = true;
       if ((k === 'neu' || k === 'no-outfit') && hasOutfit) disabled = true;
+      if (k === 'hat-profil'  && _curseActiveFilters.has('kein-profil')) disabled = true;
+      if (k === 'kein-profil' && _curseActiveFilters.has('hat-profil'))  disabled = true;
       row.classList.toggle('cfp-disabled', disabled);
     }
   });
@@ -6627,6 +6633,71 @@ function _curseBlockHtml(owner, wasOpen) {
     + '</div>';
 }
 
+// ── „Hat Outfit in Outfit & Profile“ ──────────────────
+// Ein Curse-Eintrag hat dort ein Outfit, wenn ein Profil
+//   1. aus diesem Eintrag gespeichert wurde (curseKeys – bleibt auch nach dem Umbenennen), oder
+//   2. so heißt, wie „💾 Profil“ es vorschlägt: „Craft-Name - Besitzer“ (Zusätze v2, (old), (2) zählen nicht; steht eine
+//      #Nummer im Namen, muss sie zum Besitzer passen), oder
+//   3. das Curse-Item selbst als Datenbank-Eintrag enthält (ohne Spielverbindung gespeichert).
+// Geprüft wird bei jedem Zeichnen gegen den aktuellen Profil-Bestand.
+function _curseNameNorm(s) { return String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+
+function _curseProfilNamen(name) {
+  const namen = [];
+  let n = _curseNameNorm(name);
+  while (n && !namen.includes(n)) {
+    namen.push(n);
+    const mitNummer = /^(.*) - [^#]*#(\d+)$/.exec(n);   // „X - alter Spitzname #123“ gilt auch als „X - #123“
+    if (mitNummer) namen.push(mitNummer[1] + ' - #' + mitNummer[2]);
+    n = n.replace(/\s*(v\d+|\(old\)|\(\d+\))$/, '').trim();   // die #Nummer bleibt: gleiche Spitznamen unterscheidet nur sie
+  }
+  return namen;
+}
+
+// Liefert eine Prüf-Funktion (Eintrag, dbKey) → true/false; der Index entsteht einmal je Zeichnen
+function _curseProfilPruefer() {
+  const namen = new Set(), schluessel = new Set(), teile = new Set();
+  for (const pName in PROFILES) {
+    const p = PROFILES[pName];
+    if (!p || p._temp) continue;   // das gesicherte Ursprungs-Outfit ist kein Profil
+    for (const n of _curseProfilNamen(pName)) namen.add(n);
+    for (const k of p.curseKeys || []) schluessel.add(k);
+    for (const i of p.items || []) {
+      if (i?._fromCurse && i.craft?.MemberNumber) teile.add(i.craft.MemberNumber + ':' + i.asset + ':' + i._craftName);
+    }
+  }
+  // Besitzer wechseln den Spitznamen: alle Namen gelten, die zu dieser Nummer in der Datenbank stehen (auch der Kontoname)
+  const besitzer = new Map();
+  for (const k in CURSE_DB) {
+    const e = CURSE_DB[k], num = e?.Besitzer?.Nummer;
+    if (!num) continue;
+    let s = besitzer.get(num);
+    if (!s) besitzer.set(num, s = new Set());
+    if (e.Besitzer.Name) s.add(e.Besitzer.Name);
+    if (e.Craft?.MemberName && e.Craft.MemberNumber === num) s.add(e.Craft.MemberName);
+  }
+  return (e) => {
+    const num = e.Besitzer?.Nummer ?? '';
+    if (schluessel.has(num + ':' + e.ItemName + ':' + e.CraftName)) return true;
+    const craft = e.CraftName || e.ItemName || 'Curse';
+    if (teile.has(num + ':' + e.ItemName + ':' + craft)) return true;
+    for (const b of [...(besitzer.get(num) || []), e.Besitzer?.Name, num ? '#' + num : 'Player']) {
+      if (b && namen.has(_curseNameNorm(craft + ' - ' + b))) return true;
+    }
+    return false;
+  };
+}
+
+// Profile geändert (gespeichert, gelöscht, geladen), während der Profil-Filter in Craft & Curse offen ist → neu zeichnen
+function _curseNachProfilAenderung() {
+  try {
+    if (_activeTab !== 'curse' || !(_curseActiveFilters.has('hat-profil') || _curseActiveFilters.has('kein-profil'))) return;
+    _curseBehalten = true;
+    _debouncedRenderCurseTab();
+  } catch (e) { console.warn('[Curse] Profil-Filter auffrischen:', e); }
+}
+_profileLadung.then(_curseNachProfilAenderung);
+
 // ── Render Curse Tab ──────────────────────────────────
 function renderCurseTab() {
   const body      = document.getElementById('curseBody');
@@ -6654,6 +6725,11 @@ function renderCurseTab() {
     const k = (e.Besitzer?.Nummer ?? '') + ':' + e.ItemName + ':' + e.CraftName;
     return !CURSE_OUTFIT_FLAGS[k];
   });
+  if (_curseActiveFilters.has('hat-profil') || _curseActiveFilters.has('kein-profil')) {
+    const hatProfil = _curseProfilPruefer();
+    const gesucht = _curseActiveFilters.has('hat-profil');
+    entries = entries.filter(e => hatProfil(e) === gesucht);
+  }
   if (cacheOnly)   entries = entries.filter(e => !!e.IstLSCGCurse);
   if (slotFilter)  entries = entries.filter(e => {
     const k2 = (e.Besitzer?.Nummer ?? '') + ':' + e.ItemName + ':' + e.CraftName;
@@ -7252,17 +7328,20 @@ function _uniqueProfileName(base) {
 // Core save helper – called after we have the item list (online or fallback)
 // afterSave: optional callback, called after successful save (e.g. to apply default outfit)
 // vomTragen: die Items wurden gerade aus dem getragenen Aussehen von DIR gelesen (nicht aus der Datenbank / von einem anderen Spieler)
-function _doSaveProfile(items, defaultName, keepHairGroups, afterSave, vomTragen) {
+// curseKeys: Curse-Einträge, aus denen gespeichert wird (für den Filter „Hat Outfit in Profile“)
+function _doSaveProfile(items, defaultName, keepHairGroups, afterSave, vomTragen, curseKeys) {
   const suggested = _uniqueProfileName(defaultName);
   const name = prompt('Profil-Name:', suggested);
   if (!name?.trim()) return;
   const trimmed = name.trim();
   if (PROFILES[trimmed] && !confirm('Profil "' + trimmed + '" existiert bereits. Überschreiben?')) return;
+  const verknuepft = [...new Set([...(PROFILES[trimmed]?.curseKeys || []), ...(curseKeys || [])])];
   PROFILES[trimmed] = {
     name: trimmed,
     date: new Date().toLocaleDateString('de-DE'),
     items,
     keepHairGroups: keepHairGroups?.length ? keepHairGroups : undefined,
+    curseKeys: verknuepft.length ? verknuepft : undefined,
   };
   try {
     _saveProfiles();
@@ -7689,11 +7768,11 @@ function curseRestoreUrsprung() {
 // Request full Appearance for ownerNum, then call cb(items, charName)
 // Falls back to CURSE_DB-only if not connected
 // afterSave: optional callback forwarded to _doSaveProfile (e.g. _applyCurseDefaultOutfit)
-function _fetchOutfitAndSave(ownerNum, defaultName, fallbackItems, afterSave) {
+function _fetchOutfitAndSave(ownerNum, defaultName, fallbackItems, afterSave, curseKeys) {
   if (!_connected) {
     if (!fallbackItems?.length) { showStatus('❌ Nicht verbunden und keine lokalen Daten', 'error'); return; }
     showStatus('⚠️ Nicht verbunden – nur Curse-Items aus DB gespeichert', 'info');
-    _doSaveProfile(fallbackItems, defaultName, undefined, afterSave);
+    _doSaveProfile(fallbackItems, defaultName, undefined, afterSave, false, curseKeys);
     return;
   }
 
@@ -7704,7 +7783,7 @@ function _fetchOutfitAndSave(ownerNum, defaultName, fallbackItems, afterSave) {
     if (!items?.length) {
       if (fallbackItems?.length) {
         showStatus('⚠️ Outfit leer – Fallback auf Curse-Einträge', 'info');
-        _doSaveProfile(fallbackItems, defaultName, undefined, afterSave);
+        _doSaveProfile(fallbackItems, defaultName, undefined, afterSave, false, curseKeys);
       } else {
         showStatus('❌ Keine Items erhalten', 'error');
       }
@@ -7712,7 +7791,7 @@ function _fetchOutfitAndSave(ownerNum, defaultName, fallbackItems, afterSave) {
     }
     const { filteredItems, keepHairGroups, ponyWeg } = _applyHairBaseline(items);
     // ponyWeg: am Körper sitzt noch der Pony – das Bild entsteht dann erst vom gespeicherten Profil
-    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, afterSave, !tgtNum && !ponyWeg);
+    _doSaveProfile(filteredItems.map(_appearanceItemToProfile), defaultName, keepHairGroups, afterSave, !tgtNum && !ponyWeg, curseKeys);
   };
 
   bcSend({ type: 'GET_CHAR_APPEARANCE', memberNum: tgtNum, reqId });
@@ -7781,6 +7860,7 @@ function _curseSaveAsProfileSilent(dbKey, afterSave) {
       date:  new Date().toLocaleDateString('de-DE'),
       items,
       keepHairGroups: keepHairGroups?.length ? keepHairGroups : undefined,
+      curseKeys: [dbKey],
     };
     _saveProfiles();
     if (_activeTab === 'outfit') renderProfileList();   // läuft aus Craft & Curse / dem Bot-Takt heraus, nicht im Profil-Tab
@@ -7863,7 +7943,7 @@ function curseSaveAsProfile(rowIdOrDbKey) {
     }
   };
 
-  _fetchOutfitAndSave(null, defaultName, [_curseEntryToProfileItem(entry)], afterSave);
+  _fetchOutfitAndSave(null, defaultName, [_curseEntryToProfileItem(entry)], afterSave, [dbKey]);
 }
 
 // Button: 💾 Alle speichern (Owner-Header) → "{OwnerName} Outfit" (Sammlung mehrerer Items)
@@ -8372,7 +8452,7 @@ try {
 // Gespeichert wird im localStorage (kleine Einstellung wie die Schloss-Regeln); ein kaputter oder fehlender
 // Eintrag fällt auf die Standardwerte zurück, es geht nie etwas verloren.
 const START_FILTER_KEY = 'BC_StartFilter_v1';
-const SF_CURSE_FILTER  = ['neu', 'cursed', 'fav', 'outfit', 'no-outfit'];
+const SF_CURSE_FILTER  = ['neu', 'cursed', 'fav', 'outfit', 'no-outfit', 'hat-profil', 'kein-profil'];
 // Die gemeinsamen Filter von Outfit & Profile, LSCG Outfits und MBS Wheel (überall gleich; "noold" gibt es nur bei den Profilen)
 const FILTER_GEMEINSAM = [['all', 'Alle'], ['fav', '⭐ Favoriten'], ['new', '🆕 Neu'], ['withshot', '📷 Mit Bild'], ['noshot', '🚫 Ohne Bild']];
 const NEU_MS = 48 * 60 * 60 * 1000;   // "Neu" = in den letzten 48 Stunden gesehen/angelegt
@@ -8399,6 +8479,7 @@ function _sfNormieren(roh) {
   let cf = Array.isArray(c.filter) ? [...new Set(c.filter.filter(k => SF_CURSE_FILTER.includes(k)))] : std.curse.filter.slice();
   // Wie im Tab: "Outfit" schließt "Neu" und "Kein Outfit" aus
   if (cf.includes('outfit') && (cf.includes('neu') || cf.includes('no-outfit'))) cf = cf.filter(k => k !== 'outfit');
+  if (cf.includes('hat-profil') && cf.includes('kein-profil')) cf = cf.filter(k => k !== 'kein-profil');
   return {
     curse:   { filter: cf, cache: c.cache === true, slot: _sfText(c.slot), suche: _sfText(c.suche) },
     profile: { filter: SF_PROFIL_FILTER.includes(p.filter) ? p.filter : std.profile.filter, tag: _sfText(p.tag), suche: _sfText(p.suche) },
@@ -8524,6 +8605,8 @@ function sfCurseFilter(key, an) {
     menge.add(key);
     if (key === 'outfit') { menge.delete('neu'); menge.delete('no-outfit'); }
     else if (key === 'neu' || key === 'no-outfit') menge.delete('outfit');
+    if (key === 'hat-profil') menge.delete('kein-profil');
+    if (key === 'kein-profil') menge.delete('hat-profil');
   } else menge.delete(key);
   _startFilter.curse.filter = [...menge];
   _startFilter = _sfNormieren(_startFilter);
@@ -8561,6 +8644,7 @@ function startFilterRender() {
   const cc = (k, text) => chk(cf.includes(k), 'sfCurseFilter(\'' + k + '\',this.checked)', text);
   let html = zeile('🔮 Craft &amp; Curse', 'Beim Start gesetzt, ohne dass du im Tab etwas anklicken musst.', 'curse',
       cc('neu', '🆕 Neu') + cc('cursed', '🔮 Cursed') + cc('fav', '⭐ Favoriten') + cc('outfit', '👗 Outfit') + cc('no-outfit', 'Kein Outfit')
+      + cc('hat-profil', '💾 Hat Outfit in Profile') + cc('kein-profil', '🚫 Kein Outfit in Profile')
       + chk(f.curse.cache, 'sfSet(\'curse\',\'cache\',this.checked)', '💾 Im Cache')
       + '<input class="os-search" list="sfSlotListe" maxlength="' + SF_TEXT_MAX + '" placeholder="Slot (leer = alle)" value="' + escHtml(f.curse.slot) + '" style="width:130px"'
       + ' onfocus="sfSlotListeFuellen()" onchange="sfSet(\'curse\',\'slot\',this.value.trim())"><datalist id="sfSlotListe"></datalist>'
