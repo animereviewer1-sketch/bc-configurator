@@ -78,6 +78,13 @@ describe('Ablauf', () => {
     expect(t.w()).toBe(null);
   });
 
+  it('Befehle an laufende Bots beenden die Prüfung nicht', () => {
+    const t = boot();
+    starte(t);
+    evalIn(t.ctx, `bcSend({ type: 'EXEC', code: "window['_BCBot_x']&&window['_BCBot_x'].stop();" })`);
+    expect(t.w()).not.toBe(null);
+  });
+
   it('während einer Aufnahme wird nicht geprüft', () => {
     const t = boot();
     starte(t);

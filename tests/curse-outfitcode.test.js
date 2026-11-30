@@ -51,9 +51,9 @@ function spiel({ lscg = { enabled: true, Vulnerable: true, Allowed: 'Self' }, an
 
 const ITEM = { ItemName: 'Cursed Band', CurseName: 'Band', OutfitCode: 'abc' };
 
-function starte(s) {
+function starte(s, nurKopieren) {
   const t = boot();
-  t.ctx.curseOutfitHolen(KEY);
+  t.ctx.curseOutfitHolen(KEY, nurKopieren);
   vm.runInContext(t.execs()[0], s.g);
   return t;
 }
@@ -121,6 +121,31 @@ describe('Spiel-Tab', () => {
     s.antwortLog(5, ITEM);
     expect(s.entfernt).toEqual([]);
     expect(s.gesendet[0]).toMatchObject({ code: 'abc', abgelegt: false });
+  });
+
+  it('nur kopieren, Curse läuft schon: nichts wird abgelegt oder angelegt', () => {
+    const s = spiel();
+    s.g.LZString = { decompressFromBase64: (x) => x };
+    s.g.Player.LSCG.StateModule = { states: [{ type: 'cursed-item', extensions: {
+      outfits: JSON.stringify([{ Crafter: 5, ItemName: 'Cursed Band', CurseName: 'Band', OutfitCode: 'aktiv' }]) } }] };
+    s.g.Player.Appearance.push(s.item('Collar', 'ItemNeck', { ...EINTRAG.Craft }));
+    starte(s, true);
+    expect(s.gesendet[0]).toMatchObject({ code: 'aktiv', abgelegt: false });
+    expect(s.entfernt).toEqual([]);
+    expect(s.g.CurseScanner.wear).not.toHaveBeenCalled();
+  });
+
+  it('nur kopieren: das dafür angelegte Item geht wieder ab, das vorherige kommt zurück', () => {
+    const s = spiel();
+    s.g.Player.Appearance.push(s.item('Halsband', 'ItemNeck'));
+    s.g.CurseScanner.wear = () => {
+      s.g.Player.Appearance = s.g.Player.Appearance.filter((i) => i.Asset.Group.Name !== 'ItemNeck');
+      s.g.Player.Appearance.push(s.item('Collar', 'ItemNeck', { ...EINTRAG.Craft }));
+      return { ok: true };
+    };
+    starte(s, true);
+    s.antwortLog(5, ITEM);
+    expect(s.g.Player.Appearance.map((i) => i.Asset.Name)).toEqual(['Shirt', 'Halsband']);
   });
 
   it('Curse hängt schon aktiv in LSCG: Code direkt von dort, Item ablegen, nichts neu anlegen', () => {

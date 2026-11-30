@@ -109,7 +109,7 @@ function bcSend(msg, silent) {
     }
     if (msg.type === 'EXEC' && typeof _execLogAppend === 'function') _execLogAppend(msg); // STAB-08: einziger Sendepfad = einziger Log-Hakenpunkt (Hook lebt in items.js)
     // Jede sichtbare Aktion im Spiel beendet die Curse-Nachprüfung, sonst zöge sie das Neue wieder zurück
-    if (!silent && (msg.type === 'EXEC' || msg.type === 'WEAR_CURSE') && typeof _curseWaechterStopp === 'function') _curseWaechterStopp();
+    if (!silent && typeof _curseWaechterBeiSendung === 'function') _curseWaechterBeiSendung(msg);
     window.opener.postMessage({ app: APP, ...msg }, _bcOrigin || '*');
     return true;
   } catch(e) {

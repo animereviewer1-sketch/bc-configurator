@@ -6890,7 +6890,7 @@ function _renderCurseOwnerRows(ownerNum) {
       + '<button class="curse-apply-btn" data-rid="' + rowId + '" data-tgt="" onclick="wearCurseByData(this)" title="Auf mich anwenden">\uD83D\uDC64</button>'
       + (_selectedMemberNum ? '<button class="curse-apply-btn other" data-rid="' + rowId + '" data-tgt="' + _selectedMemberNum + '" onclick="wearCurseByData(this)" title="Auf #' + _selectedMemberNum + '">\uD83D\uDC65 #' + _selectedMemberNum + '</button>' : '')
       + '<button class="curse-apply-btn" data-rid="' + rowId + '" onclick="curseOutfitByData(this)" title="Verbuggter Curse: ganzen Outfitcode holen, auf mich anziehen und das Curse-Item ablegen">👗 Code</button>'
-      + '<button class="curse-apply-btn" data-rid="' + rowId + '" onclick="curseOutfitByData(this,true)" title="Curse-Outfitcode holen und in die Zwischenablage kopieren (zieht nichts an)">📋</button>'
+      + '<button class="curse-apply-btn" data-rid="' + rowId + '" onclick="curseOutfitByData(this,true)" title="Curse-Outfitcode in die Zwischenablage kopieren, ohne das Outfit anzuziehen. Läuft der Curse noch nicht, wird das Item dafür kurz angelegt und wieder abgenommen">📋</button>'
       + '<button data-rid="' + rowId + '" onclick="curseSaveAsProfile(this.dataset.rid)" style="background:rgba(139,92,246,0.12);border:1px solid rgba(139,92,246,0.3);color:#a78bfa;cursor:pointer;font-size:.75rem;padding:2px 6px;border-radius:4px;margin-left:2px" title="Als Outfit-Profil speichern, dann eigenes Outfit wiederherstellen">\uD83D\uDCBE Profil</button>'
       + '<button data-dbkey="' + escHtml(dbKey) + '" onclick="deleteCurseEntry(this.dataset.dbkey)" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:.8125rem;padding:2px 5px;margin-left:2px" title="L\u00f6schen">\u2715</button>'
       + '</div>';
@@ -7167,6 +7167,18 @@ function _curseWaechterStopp() {
   _curseWaechter = null;
 }
 
+// Aufgerufen von bcSend bei jeder nicht stillen Nachricht. Befehle an laufende Bots (kommen auch ohne Klick, etwa nach dem
+// Speichern eines Profils) ändern dein Outfit nicht von Hand und beenden die Prüfung deshalb nicht.
+function _curseWaechterBeiSendung(msg) {
+  if (msg.type === 'WEAR_CURSE' || (msg.type === 'EXEC' && !/_BCBot_|__BCKBotState/.test(String(msg.code)))) _curseWaechterStopp();
+}
+
+// Spiel-Code anhängen: das Angezogene auch dem Raum melden, sonst holt die nächste Raum-Aktualisierung das alte Outfit zurück
+function _curseMitRaumSync(code) {
+  return code + ';setTimeout(function(){try{if(typeof ChatRoomCharacterUpdate==="function")ChatRoomCharacterUpdate(Player);}'
+    + 'catch(e){console.warn("[BCU] Raum-Sync:",e.message);}},800);';
+}
+
 // plan: { name, soll: [[Gruppe, Asset]] | null, ganz: nichts Zusätzliches erlaubt, curse: {craftName, hersteller} | null,
 //         curseWeg: Curse-Item darf nicht mehr getragen werden, erwartetCode: auf den Outfitcode des Curse warten,
 //         anwenden(plan): erneut anziehen (still senden) }
@@ -7182,11 +7194,15 @@ function _curseWaechterPlanen(w) {
   w.timer = setTimeout(() => _curseWaechterPruefen(w), CURSE_PRUEF_MS);
 }
 
+function _aufnahmeLaeuft() {
+  return !!(_slideshowRunning || _wheelGenRunning || _osCaptureRunning || Object.keys(_pendingProfileCapture).length);
+}
+
 function _curseWaechterPruefen(w) {
   if (w !== _curseWaechter) return;
   if (!_connected) { _curseWaechterStopp(); return; }
   // Während einer Aufnahme trägt die Figur absichtlich etwas anderes – später nachsehen
-  if (_slideshowRunning || _wheelGenRunning || _osCaptureRunning || Object.keys(_pendingProfileCapture).length) { _curseWaechterPlanen(w); return; }
+  if (_aufnahmeLaeuft()) { _curseWaechterPlanen(w); return; }
   const cfg = { reqId: w.id, ORIGIN: TOOL_ORIGIN, soll: w.soll || null, ganz: !!w.ganz, curse: w.curse || null };
   bcSend({ type: 'EXEC', code: '(' + _curseOutfitPruefLogik.toString() + ')(' + JSON.stringify(cfg) + ',' + _curseCodeAufbereiten.toString() + ');' }, true);
 }
@@ -7195,12 +7211,17 @@ function _curseWaechterAntwort(d) {
   const w = _curseWaechter;
   if (!w || d.reqId !== w.id) return;
   if (d.err || d.abbruch) { _curseWaechterStopp(); showStatus('⚠️ Nachprüfen beendet: ' + (d.abbruch || d.err), 'error'); return; }
+  if (_aufnahmeLaeuft()) { _curseWaechterPlanen(w); return; }
   if (d.code) { w.code = d.code; w.soll = d.soll; }
   let ok;
   if (d.bekannt) ok = !d.fehlt.length && !d.fremd.length && !(w.curseWeg && d.itemDa);
   else if (d.itemDa && w.erwartetCode && ++w.ohneCode <= 2) { _curseWaechterPlanen(w); return; }   // LSCG fragt den Code erst noch an
   else ok = d.itemDa;
-  if (ok) { _curseWaechterStopp(); showStatus('✅ „' + w.name + '“ sitzt vollständig', 'success'); return; }
+  if (ok) {
+    _curseWaechterStopp();
+    showStatus(d.bekannt ? '✅ „' + w.name + '“ sitzt vollständig' : '✅ „' + w.name + '“: Item sitzt (Outfitcode unbekannt, Rest nicht geprüft)', 'success');
+    return;
+  }
   const was = [d.fehlt?.length ? 'fehlt: ' + d.fehlt.join(', ') : '', d.fremd?.length ? 'zu viel: ' + d.fremd.join(', ') : '',
     w.curseWeg && d.itemDa ? 'Curse-Item wieder dran' : '', !d.bekannt && !d.itemDa ? 'Curse-Item fehlt' : ''].filter(Boolean).join(' · ');
   if (w.versuche >= CURSE_PRUEF_MAX) { _curseWaechterStopp(); showStatus('❌ „' + w.name + '“ sitzt nach ' + CURSE_PRUEF_MAX + ' Versuchen nicht – ' + was, 'error'); return; }
@@ -7307,7 +7328,9 @@ function _curseAnlegen(dbKey, targetNum, entry) {
     anwenden: (w) => {
       // Ist der Outfitcode bekannt, wird er direkt angezogen (LSCG startet denselben Curse nicht sofort neu)
       const teile = w.code ? _curseOutfitTeile(w.code, curse) : null;
-      if (teile?.length) return bcSend({ type: 'EXEC', code: _oiBuildExecCode(LZString.compressToBase64(JSON.stringify(teile)), { ergaenzen: true }) }, true);
+      if (teile?.length) {
+        return bcSend({ type: 'EXEC', code: _curseMitRaumSync(_oiBuildExecCode(LZString.compressToBase64(JSON.stringify(teile)), { ergaenzen: true })) }, true);
+      }
       mitschnitt();
       return bcSend(nachricht, true);
     },
@@ -7331,18 +7354,25 @@ function _curseOutfitSpielLogik(cfg, aufbereitet) {
     const e = cfg.entry;
     const getragen = () => Player.Appearance.find(i => i?.Asset?.Name === e.ItemName && i.Asset.Group?.Name === e.Gruppe
       && i.Craft?.Name === cfg.craftName && i.Craft?.MemberNumber === cfg.hersteller);
-    // Legt nur genau dieses Curse-Item ab (falls es noch getragen wird) und meldet den Code ans Tool
+    let selbstAngelegt = false, vorher = null;
+    // Legt nur genau dieses Curse-Item ab (falls es noch getragen wird) und meldet den Code ans Tool.
+    // Beim reinen Kopieren nur, wenn der Klick es selbst angelegt hat – was vorher auf dem Platz war, kommt zurück.
     const liefere = (item) => {
+      const { abgelegt, ablegeFehler } = ablegen();
+      melde({ code: aufbereitet(item.OutfitCode), curseName: item.CurseName, abgelegt, ablegeFehler });
+    };
+    const ablegen = () => {
       let abgelegt = false, ablegeFehler = null;
-      if (getragen()) {
+      if ((!cfg.nurKopieren || selbstAngelegt) && getragen()) {
         try {
           InventoryRemove(Player, e.Gruppe, false);
+          if (cfg.nurKopieren && vorher) Player.Appearance.push(vorher);
           CharacterRefresh(Player);
           if (typeof ChatRoomCharacterUpdate === 'function') ChatRoomCharacterUpdate(Player);
           abgelegt = true;
         } catch (x) { ablegeFehler = x.message; }
       }
-      melde({ code: aufbereitet(item.OutfitCode), curseName: item.CurseName, abgelegt, ablegeFehler });
+      return { abgelegt, ablegeFehler };
     };
     // Hängt der Curse schon als aktiv in LSCG, fragt LSCG nicht erneut an – dann liegt der Code bereits dort
     const laufender = () => {
@@ -7384,11 +7414,14 @@ function _curseOutfitSpielLogik(cfg, aufbereitet) {
       ende();
       const doch = laufender();   // Antwort verpasst, LSCG hat den Curse aber inzwischen gestartet
       if (doch) { liefere(doch); return; }
+      const zurueck = cfg.nurKopieren && ablegen().abgelegt;
       melde({ err: 'Keine Antwort mit Outfitcode. Hersteller online? Hat das Item „cursed“/„enchanted“ in Name oder Beschreibung? '
-        + 'Ein angelegtes Curse-Item bleibt an dir.' });
+        + (zurueck ? 'Das Curse-Item ist wieder abgenommen.' : 'Ein angelegtes Curse-Item bleibt an dir.') });
     }, cfg.warteMs);
 
     if (!getragen()) {
+      vorher = Player.Appearance.find(i => i?.Asset?.Group?.Name === e.Gruppe) ?? null;
+      selbstAngelegt = true;
       window.CurseScanner.injectEntry(cfg.dbKey, e, true);
       const r = window.CurseScanner.wear(cfg.dbKey);
       if (r?.err || !getragen()) { ende(); melde({ err: r?.err || 'Curse-Item ließ sich nicht anlegen (Platz gesperrt?)' }); return; }
@@ -7418,6 +7451,7 @@ function curseOutfitHolen(dbKey, nurKopieren) {
   const cfg = {
     reqId: 'cof_' + Date.now(), ORIGIN: TOOL_ORIGIN, dbKey, craftName, hersteller, warteMs: CURSE_OUTFIT_WARTE_MS,
     entry: { ...entry, Gruppe: _getEffectiveGruppe(entry, dbKey), Craft: { ...entry.Craft, MemberNumber: hersteller } },
+    nurKopieren: !!nurKopieren,
   };
   _pendingCurseOutfit = { reqId: cfg.reqId, craftName, hersteller, nurKopieren: !!nurKopieren };
   CURSE_APPLIED_TS[dbKey] = Date.now();
@@ -7444,11 +7478,11 @@ function _curseOutfitAntwort(d) {
   _pendingCurseOutfit = null;
   if (d.err) { showStatus('❌ ' + d.err, 'error'); return; }
   const ablage = d.ablegeFehler ? 'Curse-Item ließ sich nicht ablegen: ' + d.ablegeFehler
-    : d.abgelegt ? 'Curse-Item abgelegt' : 'Curse-Item war nicht mehr angelegt';
+    : d.abgelegt ? 'Curse-Item abgelegt' : p.nurKopieren ? 'am Getragenen nichts geändert' : 'Curse-Item war nicht mehr angelegt';
   const teile = _curseOutfitTeile(d.code, p);
   if (!teile?.length) { showStatus('❌ Kein gültiger Outfitcode – nichts angezogen. ' + ablage, 'error'); return; }
   if (p.nurKopieren) { _curseCodeKopieren(d.code, ablage); return; }
-  const code = _oiBuildExecCode(LZString.compressToBase64(JSON.stringify(teile)), { ergaenzen: true });
+  const code = _curseMitRaumSync(_oiBuildExecCode(LZString.compressToBase64(JSON.stringify(teile)), { ergaenzen: true }));
   if (!bcSend({ type: 'EXEC', code })) return;
   const curse = { craftName: p.craftName, hersteller: p.hersteller };
   _curseWaechterStart({
@@ -7697,9 +7731,10 @@ function _applyCurseDefaultOutfit() {
   if (!CURSE_DEFAULT_OUTFIT_CODE) return;
   if (!_connected) { showStatus('⚠️ Standard-Outfit: nicht verbunden', 'info'); return; }
   try {
-    const code = _applyBundleWithSync(CURSE_DEFAULT_OUTFIT_CODE);
+    const code = _curseMitRaumSync(_applyBundleWithSync(CURSE_DEFAULT_OUTFIT_CODE));
     if (!bcSend({ type: 'EXEC', code })) return;
     showStatus('🏠 Standard-Outfit ausgerüstet', 'success');
+    if (_ctRunning) return;   // der Curse-Test steuert seinen Ablauf selbst
     const teile = JSON.parse(LZString.decompressFromBase64(CURSE_DEFAULT_OUTFIT_CODE));
     _curseWaechterStart({
       name: 'Standard-Outfit', soll: teile.map(t => [t.Group, t.Name]), ganz: true,
