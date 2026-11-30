@@ -1431,24 +1431,24 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
   container-type: inline-size;   /* für das Karten-Layout unten */
 }
 
-/* Letzte Spalte fix (240px) statt auto: mit min-width:0 an den Zellen bekam "auto" nur den Rest
+/* Letzte Spalte fix (236px) statt auto: mit min-width:0 an den Zellen bekam "auto" nur den Rest
    (~16px) und die Aktions-Buttons lagen über dem Notiz-Feld. Kopf und Zeilen teilen dieselben Maße. */
 #curseBody {
   display: grid;
-  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 160px;
+  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 236px;
   align-content: start;
   width: 100%;
   padding-top: 8px;
 }
 /* Mindestbreite nur, wenn Spalten da sind – der Leerzustand soll mittig im sichtbaren Bereich stehen */
-#curseColHdr:has(.curse-col-headers), #curseBody:has(.curse-owner-block) { min-width: 850px; }
+#curseColHdr:has(.curse-col-headers), #curseBody:has(.curse-owner-block) { min-width: 926px; }
 #curseBody:not(:has(.curse-owner-block)) { grid-template-columns: minmax(0, 1fr); }
 
 /* Column header row — child of #curseColHdr (outside scroll) */
 .curse-col-headers {
   display: grid;
-  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 160px;
-  min-width: 850px;
+  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 236px;
+  min-width: 926px;
   width: 100%;
   padding: 6px 0 5px;
 }
@@ -1641,9 +1641,9 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
 }
 .cg-detail-row.open { display: block; }
 
-/* Schmaler als die Tabelle (850px): Zeilen werden zu Karten statt seitlich zu scrollen.
+/* Schmaler als die Tabelle (926px): Zeilen werden zu Karten statt seitlich zu scrollen.
    Gemessen wird die Breite des Scroll-Containers, nicht des Fensters – gilt also bei jeder Sidebar-Breite. */
-@container (max-width: 859px) {
+@container (max-width: 935px) {
   #curseColHdr { display: none; }
   #curseBody, #curseBody:has(.curse-owner-block) { display: block; min-width: 0; }
   .curse-owner-block { display: block; }

@@ -356,7 +356,9 @@ function _oiDetectType(code) {
   return 'js';
 }
 
-function _oiBuildExecCode(code) {
+// opts.ergaenzen = true: nur die Plätze des Codes belegen, alles andere Getragene bleibt (Curse-Outfitcode).
+function _oiBuildExecCode(code, opts) {
+  const ergaenzen = !!opts?.ergaenzen;
   // ── Strategie: Dekomprimierung HIER im Konfigurator-Kontext (LZString verfügbar),
   //    dann bereits dekodiertes Array als einfachen ServerPlayerInventoryLoad-Aufruf senden.
   //    BC selbst braucht kein LZString mehr.
@@ -432,7 +434,13 @@ function _oiBuildExecCode(code) {
     }
 
     var _baseItems=[];
-    if (_savedBase && _savedBase.length) {
+    if (${ergaenzen}) {
+      // Nur ergänzen: alles behalten, dessen Platz das Outfit nicht belegt
+      _baseItems=Player.Appearance.filter(function(item){
+        var g=item.Asset&&item.Asset.Group&&item.Asset.Group.Name;
+        return g&&!_outfitGrps[g];
+      });
+    } else if (_savedBase && _savedBase.length) {
       // Gespeicherten Körper verwenden (konstante Basis für alle Outfits)
       for (var k=0; k<_savedBase.length; k++) {
         var _bb=_savedBase[k];
