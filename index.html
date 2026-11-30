@@ -1431,24 +1431,24 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
   container-type: inline-size;   /* für das Karten-Layout unten */
 }
 
-/* Letzte Spalte fix (236px) statt auto: mit min-width:0 an den Zellen bekam "auto" nur den Rest
+/* Letzte Spalte fix (276px) statt auto: mit min-width:0 an den Zellen bekam "auto" nur den Rest
    (~16px) und die Aktions-Buttons lagen über dem Notiz-Feld. Kopf und Zeilen teilen dieselben Maße. */
 #curseBody {
   display: grid;
-  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 236px;
+  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 276px;
   align-content: start;
   width: 100%;
   padding-top: 8px;
 }
 /* Mindestbreite nur, wenn Spalten da sind – der Leerzustand soll mittig im sichtbaren Bereich stehen */
-#curseColHdr:has(.curse-col-headers), #curseBody:has(.curse-owner-block) { min-width: 926px; }
+#curseColHdr:has(.curse-col-headers), #curseBody:has(.curse-owner-block) { min-width: 966px; }
 #curseBody:not(:has(.curse-owner-block)) { grid-template-columns: minmax(0, 1fr); }
 
 /* Column header row — child of #curseColHdr (outside scroll) */
 .curse-col-headers {
   display: grid;
-  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 236px;
-  min-width: 926px;
+  grid-template-columns: 28px 76px minmax(104px,1.2fr) minmax(110px,1fr) minmax(112px,.9fr) 90px 72px 0 minmax(96px,1.1fr) 276px;
+  min-width: 966px;
   width: 100%;
   padding: 6px 0 5px;
 }
@@ -1641,9 +1641,9 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
 }
 .cg-detail-row.open { display: block; }
 
-/* Schmaler als die Tabelle (926px): Zeilen werden zu Karten statt seitlich zu scrollen.
+/* Schmaler als die Tabelle (966px): Zeilen werden zu Karten statt seitlich zu scrollen.
    Gemessen wird die Breite des Scroll-Containers, nicht des Fensters – gilt also bei jeder Sidebar-Breite. */
-@container (max-width: 935px) {
+@container (max-width: 975px) {
   #curseColHdr { display: none; }
   #curseBody, #curseBody:has(.curse-owner-block) { display: block; min-width: 0; }
   .curse-owner-block { display: block; }
@@ -3332,6 +3332,10 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
     <button class="btn btn-neutral" id="curseUrsprungBtn" onclick="curseRestoreUrsprung()" title="Alle Items ablegen und Ursprungs-Outfit wiederherstellen (gesichertes Outfit vor dem letzten Curse)" style="white-space:nowrap">🔄 Ursprung</button>
     <button class="btn btn-neutral" id="curseSafewordBtn" onclick="curseSafewordItem()" title="Führt /safeworditem im BC-Chat aus – sofort, ohne Rückfrage" style="white-space:nowrap">🚫 Safewort</button>
     <button class="btn btn-neutral" id="curseTestBtn" onclick="curseTestToggle()" title="Alle gecurseden Items (ohne Outfit-Tag) der Reihe nach alle 10s anlegen">🎭 Curse-Test</button>
+    <div class="btn-sep"></div>
+    <label class="schalter-regler" title="Nach dem Anziehen (👤, 👗 Code, Ursprungs- und Standard-Outfit) alle 5 s prüfen, ob alles sitzt, und sonst erneut anziehen (höchstens 5-mal)">Nachprüfen
+      <button type="button" class="nv-switch" id="curseNachpruefenSchalter" role="switch" aria-checked="true" onclick="curseNachpruefenUmschalten()"></button>
+    </label>
     <div class="btn-sep"></div>
     <div class="dauer-emote">
       <label class="dauer-emote-regler">Dauer-Emote
