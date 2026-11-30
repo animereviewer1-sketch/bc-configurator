@@ -59,12 +59,45 @@ function starte(s) {
 }
 
 describe('Spiel-Tab', () => {
-  it('ohne Self Only: Hinweis, nichts angelegt, console.debug unverändert', () => {
-    const s = spiel({ lscg: { enabled: true, Vulnerable: true, Allowed: 'Public' } });
+  it('ohne Vulnerable: Hinweis, nichts angelegt, console.debug unverändert', () => {
+    const s = spiel({ lscg: { enabled: true, Vulnerable: false, Allowed: 'Public' } });
     starte(s);
-    expect(s.gesendet[0].err).toMatch(/Self Only/);
+    expect(s.gesendet[0].err).toMatch(/Vulnerable/);
     expect(s.g.CurseScanner.wear).not.toHaveBeenCalled();
     expect(s.g.console.debug).toBe(s.orig);
+  });
+
+  it('„Allowed crafter“ auf Everyone: läuft wie gewohnt', () => {
+    const s = spiel({ lscg: { enabled: true, Vulnerable: true, Allowed: 'Public' } });
+    starte(s);
+    s.antwortLog(5, ITEM);
+    expect(s.gesendet[0]).toMatchObject({ code: 'abc', abgelegt: true });
+  });
+
+  it('Code wird aufbereitet: ohne Ober-/Unterkörper, Standardfarbe nur für ungecraftete Teile ohne Farbe', () => {
+    const s = spiel();
+    s.g.LZString = { decompressFromBase64: (x) => x, compressToBase64: (x) => x };
+    s.g.AssetGet = () => ({ DefaultColor: ['#123456'] });
+    starte(s);
+    s.antwortLog(5, { ...ITEM, OutfitCode: JSON.stringify([
+      { Group: 'BodyUpper', Name: 'A' }, { Group: 'BodyLower', Name: 'B' },
+      { Group: 'Cloth', Name: 'C', Color: 'Default' }, { Group: 'Hat', Name: 'D', Color: '#fff' },
+      { Group: 'Shoes', Name: 'E', Craft: { Name: 'x' } },
+    ]) });
+    expect(JSON.parse(s.gesendet[0].code)).toEqual([
+      { Group: 'Cloth', Name: 'C', Color: ['#123456'] }, { Group: 'Hat', Name: 'D', Color: '#fff' },
+      { Group: 'Shoes', Name: 'E', Craft: { Name: 'x' } },
+    ]);
+  });
+
+  it('Antwort verpasst, Curse läuft inzwischen: bei Zeitablauf kommt der Code aus LSCG', () => {
+    const s = spiel();
+    s.g.LZString = { decompressFromBase64: (x) => x };
+    starte(s);
+    s.g.Player.LSCG.StateModule = { states: [{ type: 'cursed-item', extensions: {
+      outfits: JSON.stringify([{ Crafter: 5, ItemName: 'Cursed Band', CurseName: 'Band', OutfitCode: 'spaet' }]) } }] };
+    s.timer.find((t) => t.ms === 25000).fn();
+    expect(s.gesendet[0]).toMatchObject({ code: 'spaet', abgelegt: true });
   });
 
   it('legt das Item an, fängt die passende Antwort ab, legt das Curse-Item ab und räumt auf', () => {

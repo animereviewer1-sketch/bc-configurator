@@ -7059,7 +7059,8 @@ function wearCurse(dbKey, targetNum) {
 // ── Curse → Outfitcode holen und anziehen (verbuggte Curses) ────────────
 // LSCG fragt beim Hersteller eines getragenen Cursed Items den Outfitcode an und protokolliert die Antwort per console.debug.
 // Ablauf: Item anlegen (falls noch nicht getragen) → Antwort abfangen → Curse-Item ablegen, falls es noch getragen wird →
-// Code anziehen. Voraussetzung in LSCG: Vulnerable an, Allowed crafter = Self Only (dann breitet sich der Curse selbst nicht aus).
+// Code anziehen. Läuft der Curse schon, kommt der Code direkt aus LSCG. „Allowed crafter“ ist egal: das Curse-Item geht ab, noch
+// während LSCG die Antwort verarbeitet, der Curse breitet sich also nicht aus. Für eine neue Anfrage muss „Vulnerable“ an sein.
 const CURSE_OUTFIT_WARTE_MS = 25000;   // LSCG prüft nur alle 5 s auf neue Cursed Items, dazu der Weg zum Hersteller und zurück
 let _pendingCurseOutfit = null;        // { reqId, craftName, hersteller }
 
@@ -7069,11 +7070,6 @@ function _curseOutfitSpielLogik(cfg) {
     Object.assign({ app: 'BCKonfigurator', type: 'CURSE_OUTFIT_DATA', reqId: cfg.reqId }, extra), cfg.ORIGIN);
   try {
     if (window.__BCU_curseOutfitStop) window.__BCU_curseOutfitStop();   // ein noch wartender früherer Klick wird beendet
-    const s = Player.LSCG?.CursedItemModule;
-    if (!s || s.enabled === false) { melde({ err: 'LSCG „Cursed Items“ ist nicht aktiv' }); return; }
-    if (!s.Vulnerable || s.Allowed !== 'Self') {
-      melde({ err: 'Erst in LSCG „Vulnerable“ einschalten und „Allowed crafter“ auf „Self Only“ stellen' }); return;
-    }
     const e = cfg.entry;
     const getragen = () => Player.Appearance.find(i => i?.Asset?.Name === e.ItemName && i.Asset.Group?.Name === e.Gruppe
       && i.Craft?.Name === cfg.craftName && i.Craft?.MemberNumber === cfg.hersteller);
@@ -7088,16 +7084,33 @@ function _curseOutfitSpielLogik(cfg) {
           abgelegt = true;
         } catch (x) { ablegeFehler = x.message; }
       }
-      melde({ code: item.OutfitCode, curseName: item.CurseName, abgelegt, ablegeFehler });
+      melde({ code: aufbereitet(item.OutfitCode), curseName: item.CurseName, abgelegt, ablegeFehler });
+    };
+    // Ober-/Unterkörper nicht mit übernehmen; ungecrafteten Teilen ohne Farbe die Standardfarbe des Assets geben
+    const aufbereitet = (code) => {
+      try {
+        const liste = JSON.parse(LZString.decompressFromBase64(code))
+          .filter(b => b.Group !== 'BodyUpper' && b.Group !== 'BodyLower');
+        for (const b of liste) {
+          const a = AssetGet(Player.AssetFamily, b.Group, b.Name);
+          if (a && !b.Craft && (!b.Color || b.Color === 'Default') && Array.isArray(a.DefaultColor)) b.Color = [...a.DefaultColor];
+        }
+        return LZString.compressToBase64(JSON.stringify(liste));
+      } catch (x) { console.warn('[BCU] Curse-Outfit: Code nicht aufbereitet:', x.message); return code; }
     };
     // Hängt der Curse schon als aktiv in LSCG, fragt LSCG nicht erneut an – dann liegt der Code bereits dort
-    let aktiverCurse = null;
-    try {
-      const roh = Player.LSCG.StateModule?.states?.find(z => z.type === 'cursed-item')?.extensions?.outfits;
-      aktiverCurse = (roh ? JSON.parse(LZString.decompressFromBase64(roh)) : [])
-        .find(a => a?.Crafter === cfg.hersteller && a.ItemName === cfg.craftName && a.OutfitCode);
-    } catch (x) { console.warn('[BCU] Curse-Outfit: aktive Curses nicht lesbar:', x.message); }
-    if (aktiverCurse) { liefere(aktiverCurse); return; }
+    const laufender = () => {
+      try {
+        const roh = Player.LSCG?.StateModule?.states?.find(z => z.type === 'cursed-item')?.extensions?.outfits;
+        return (roh ? JSON.parse(LZString.decompressFromBase64(roh)) : [])
+          .find(a => a?.Crafter === cfg.hersteller && a.ItemName === cfg.craftName && a.OutfitCode) ?? null;
+      } catch (x) { console.warn('[BCU] Curse-Outfit: aktive Curses nicht lesbar:', x.message); return null; }
+    };
+    const schon = laufender();
+    if (schon) { liefere(schon); return; }
+    const s = Player.LSCG?.CursedItemModule;
+    if (!s || s.enabled === false) { melde({ err: 'LSCG „Cursed Items“ ist nicht aktiv' }); return; }
+    if (!s.Vulnerable) { melde({ err: 'Erst in LSCG „Vulnerable“ einschalten' }); return; }
 
     const orig = console.debug;
     let aktiv = true, timer = null;
@@ -7123,6 +7136,8 @@ function _curseOutfitSpielLogik(cfg) {
     window.__BCU_curseOutfitStop = ende;
     timer = setTimeout(() => {
       ende();
+      const doch = laufender();   // Antwort verpasst, LSCG hat den Curse aber inzwischen gestartet
+      if (doch) { liefere(doch); return; }
       melde({ err: 'Keine Antwort mit Outfitcode. Hersteller online? Hat das Item „cursed“/„enchanted“ in Name oder Beschreibung? '
         + 'Ein angelegtes Curse-Item bleibt an dir.' });
     }, cfg.warteMs);
