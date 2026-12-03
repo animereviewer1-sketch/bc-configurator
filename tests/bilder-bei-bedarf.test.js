@@ -532,6 +532,29 @@ describe('Automatische Tagessicherung: leiht das Archiv, schreibt alle Bilder, g
     expect(await dbBild(ctx, 'profile', k + 'p')).toBe('data:profil');                         // und in der Datenbank
   });
 
+  it('das Backup baut nie die ganze Datei oder alle Daten als einen Text (Speicherspitze → Out of Memory kurz nach dem Start)', async () => {
+    const k = id('spitze');
+    await saeen('profile', [[k + 'p', 'data:profil']]);
+    const ctx = loadScript(['items.js', 'bc-autobackup.js'], { console: quiet, confirm: () => true, bilderEcht: true });
+    ctx.showStatus = vi.fn();
+    await ctx._screenshotStoreReady();
+    await settle(80);
+    const o = ordner();
+    ctx._bcBackupSetzeOrdner(o);
+    const zuGross = [];
+    const J2 = evalIn(ctx, 'JSON');
+    const echt = J2.stringify;
+    J2.stringify = function (v, ...rest) {
+      if (v && typeof v === 'object' && !Array.isArray(v) && ('profiles' in v || 'daten' in v || 'geaendert' in v)) zuGross.push(Object.keys(v).slice(0, 3));
+      return echt.call(this, v, ...rest);
+    };
+    const r = await ctx._bcBackupAutoLauf();
+    J2.stringify = echt;
+    expect(r.fehler).toBeUndefined();
+    expect(zuGross).toEqual([]);
+    expect([...o.dateien.values()].join('')).toContain('"' + k + 'p":"data:profil"');
+  });
+
   it('schlägt das Lesen fehl, wird nicht gesichert, kein Tagesvermerk gesetzt und die Leihe trotzdem zurückgegeben', async () => {
     const ctx = loadScript(['items.js', 'bc-autobackup.js'], { console: quiet, confirm: () => true, bilderEcht: true });
     ctx.showStatus = vi.fn();

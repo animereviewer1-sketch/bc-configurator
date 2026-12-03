@@ -149,7 +149,11 @@
   }
 
   // ── JSON stueckweise erzeugen ─────────────────────────────────────────
-  function* teile(value) {
+  // FIX: Die Abkürzung per JSON.stringify gilt erst ab Tiefe 2 (die einzelnen Sammlungen). Auf den obersten Ebenen (Datei, daten,
+  // geaendert) hat ein Objekt nur wenige Schlüssel, steckt aber das ganze Archiv samt Bildern darin: der Versuch baute vorab einen
+  // Riesen-Text (bis zur V8-Grenze ~512 MB) – zusätzlich zu den geliehenen Bildern → Out of Memory kurz nach dem Start.
+  function* teile(value, tiefe) {
+    tiefe = tiefe || 0;
     if (value === undefined || value === null || typeof value !== 'object') {
       yield JSON.stringify(value === undefined ? null : value);
       return;
@@ -157,12 +161,12 @@
     if (Array.isArray(value)) {
       if (value.length <= 32) { yield JSON.stringify(value); return; }
       yield '[';
-      for (var i = 0; i < value.length; i++) { if (i) yield ','; yield* teile(value[i]); }
+      for (var i = 0; i < value.length; i++) { if (i) yield ','; yield* teile(value[i], tiefe + 1); }
       yield ']';
       return;
     }
     var keys = Object.keys(value);
-    if (keys.length <= 32) {
+    if (keys.length <= 32 && tiefe >= 2) {
       var s = null;
       try { s = JSON.stringify(value); } catch (e) { s = null; }
       if (typeof s === 'string' && s.length <= 8 * 1024 * 1024) { yield s; return; }
@@ -175,7 +179,7 @@
       if (!erster) yield ',';
       erster = false;
       yield JSON.stringify(keys[k]) + ':';
-      yield* teile(v);
+      yield* teile(v, tiefe + 1);
     }
     yield '}';
   }

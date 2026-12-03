@@ -1,6 +1,6 @@
 // Versionsnummer des Tools (Einstellungen, Kopf des Panels). Wird von tools/stempel.js gepflegt – nicht von Hand ändern:
 // `npm run stempel` zählt die Build-Nummer hoch, sobald sich eine geladene Datei geändert hat.
-var BC_VERSION = { build: 821, stand: '2026-11-30 20:04', quelle: 'a55c64b5' };
+var BC_VERSION = { build: 822, stand: '2026-12-03 18:03', quelle: '8f6c8159' };
 
 function bcVersionText() {
   var s = BC_VERSION.stand || '', t = s.slice(8, 10) + '.' + s.slice(5, 7) + '.' + s.slice(0, 4) + ' ' + s.slice(11);
