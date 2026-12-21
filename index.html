@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="bc-favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/lz-string/1.5.0/lz-string.min.js"></script>
+  <script src="lz-string.min.js?v=1.5.0"></script>
   <script src="bc-icons.js"></script>
   <script src="bc-icons-ergaenzung.js"></script>
   <!-- Oberfläche: Boot setzt data-ui="nova" vor dem ersten Zeichnen und lädt nova/nova.css (altes Design: Branch archiv/klassisches-design) -->
@@ -1659,8 +1659,8 @@ textarea.outfit-code { width: 100%; min-height: 210px; background: rgba(0,0,0,0.
   .cg-row > .cg-flags { flex: 0 0 100px; }
   .cg-row > .cg-neu { flex: 0 0 66px; }
   .cg-row > .cg-spacer { display: none; }
-  .cg-row > .cg-comment { flex: 1 1 100%; }
-  .cg-row > .cg-actions { flex: 1 1 100%; justify-content: flex-start; }
+  .cg-row > .cg-comment { flex: 1 1 260px; }
+  .cg-row > .cg-actions { flex: 0 0 auto; justify-content: flex-start; margin-left: auto; }
 }
 .curse-detail-cell { padding: 10px 16px 13px; font-size: .75rem; color: var(--text2); }
 .curse-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px,1fr)); gap: 5px; margin-top: 7px; }
@@ -2646,8 +2646,8 @@ button { cursor: pointer; }
         <div class="set-r"><button class="tweaks-btn set-danger" onclick="lsProfilKopieEntfernen()">🧹 Entfernen</button></div></div>
       <div class="set-li"><div><b>🧹 Katalog-Kopie im Browser-Speicher entfernen</b><div class="set-hint">Der Item-Katalog des Spiels (mehrere MB) lag früher im Browser-Speicher (localStorage, ~5 MB) und liegt jetzt in der Datenbank. Die alte Kopie nimmt dort Platz weg; nur mit Rückfrage.</div></div>
         <div class="set-r"><button class="tweaks-btn set-danger" onclick="lsKatalogKopieEntfernen()">🧹 Entfernen</button></div></div>
-      <div class="set-li"><div><b>🧪 „Neu“-Markierungen zurücksetzen</b><div class="set-hint">Alle Craft/Curse-Einträge verlieren das Neu-Badge sofort (umgeht die 1 h).</div></div>
-        <div class="set-r"><button class="tweaks-btn set-danger" onclick="curseResetNeuTimestamps()">🗑️ Zurücksetzen</button></div></div>
+      <div class="set-li"><div><b>🧪 „Neu“-Markierungen zurücksetzen</b><div class="set-hint">Wie „Neu entfernen“ in Craft &amp; Curse: alle Einträge verlieren das Neu-Badge sofort.</div></div>
+        <div class="set-r"><button class="tweaks-btn set-danger" onclick="curseNeuEntfernen()">🗑️ Zurücksetzen</button></div></div>
       <div class="set-li"><div><b>🔓 DOGS-Schlösser entfernen</b><div class="set-hint">Alle DOGS Padlocks vom eigenen Charakter entfernen.</div><div id="dogsLockStatus" class="set-info"></div></div>
         <div class="set-r"><button class="tweaks-btn set-danger" id="dogsLockRemoverBtn" onclick="removeAllDOGSLocks()" title="Alle DOGS Padlocks vom eigenen Charakter entfernen">🔓 Entfernen</button></div></div>
       <div class="set-li"><div><b>🤖 DTS Drone-Status zurücksetzen</b><div class="set-hint">Setzt den DTS-Drone-Status des eigenen Charakters zurück.</div><div id="dtsResetStatus" class="set-info"></div></div>
@@ -3049,6 +3049,7 @@ button { cursor: pointer; }
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
             <span class="pane-title">📁 Profile</span>
             <div class="search-wrap" data-icon="search"><input class="outfit-search" id="profileSearch" placeholder="🔍 Name, Item, Tag oder Datum…" title="Datum z. B. 5.10. · 05.10.2026 · 10.2026 – auch zusammen mit einem Namen" oninput="_debouncedRenderProfileList()" style="width:190px;font-size:.75rem;padding:3px 8px 3px 31px"></div>
+            <span class="zeilenumbruch"></span>
             <span class="filter-chip profile-fc on" data-filter="all" onclick="setProfileFilter('all')" style="font-size:.6875rem;padding:3px 9px">Alle</span>
             <span class="filter-chip profile-fc" data-filter="fav" onclick="setProfileFilter('fav')" title="Nur Favoriten" style="font-size:.6875rem;padding:3px 9px">⭐ Favs</span>
             <span class="filter-chip profile-fc" data-filter="new" onclick="setProfileFilter('new')" title="Nur Profile der letzten 48 Stunden (das Profil speichert nur das Datum, nicht die Uhrzeit)" style="font-size:.6875rem;padding:3px 9px">🆕 Neu</span>
@@ -3056,8 +3057,8 @@ button { cursor: pointer; }
             <span class="filter-chip profile-fc" data-filter="noshot" onclick="setProfileFilter('noshot')" title="Nur Profile ohne Screenshot" style="font-size:.6875rem;padding:3px 9px">🚫 Ohne Bild</span>
             <span class="filter-chip profile-fc" data-filter="noold" onclick="setProfileFilter('noold')" title="(old)-Profile ausblenden" style="font-size:.6875rem;padding:3px 9px">🙈 (old) aus</span>
             <button class="btn" id="profileSortBtn" onclick="profileToggleSort()" title="Sortierung umschalten: nach Name oder nach Datum (neueste zuerst)" style="font-size:.6875rem;padding:3px 9px">🔤 Name</button>
+            <span class="zeilenumbruch"></span>
             <button class="btn btn-primary" id="profileSlideshowBtn" onclick="toggleProfileSlideshow()" title="Alle Profile ohne Screenshot im 5s-Takt ausführen und fotografieren" style="font-size:.6875rem;padding:3px 9px">📸 Auto-Screenshot</button>
-            <button class="btn" onclick="clearAllProfileScreenshots()" title="Alle Profil-Screenshots löschen (Profile bleiben erhalten)" style="font-size:.6875rem;padding:3px 9px;color:#fb7185;border-color:rgba(251,113,133,0.3)">🖼️ Alle Bilder löschen</button>
             <button class="btn btn-red" id="profileDupBtn" onclick="removeProfileDuplicates()" title="Doppelte Profile entfernen – nur Kopien, die als (old) markiert sind oder auf v2/v3 enden (das Original bleibt)" style="display:none;font-size:.6875rem;padding:3px 9px">⚠️ Duplikate entfernen</button>
             <button class="btn btn-primary" onclick="toggleDefaultHairPanel()" title="Bis zu 3 Standard-Looks (Haare + Körper) festlegen – sie zählen beim Profil-Speichern nicht mit" style="font-size:.6875rem;padding:3px 9px">💇 Standard-Looks</button>
             <button class="btn btn-red" onclick="markAllProfilesOld()" title="Alle Profile umbenennen: Owner bekommt '(old)' im Namen – neue Profile werden danach als eigene Einträge gespeichert" style="font-size:.6875rem;padding:3px 9px">🗂️ Alle → (old)</button>
@@ -3306,9 +3307,13 @@ button { cursor: pointer; }
 
 <!-- LADEREIHENFOLGE (nicht umstellen): bc-icons.js, bc-icons-ergaenzung.js (head) → persistence.js → bridge.js → items.js → game-scan.js → baseline-manifest.js → scan-tab.js → speicher.js → money.js → rank.js → shop.js → inventar.js → bot-data.js → bot-ui.js → bot-engine.js → outfit-import.js → bc-autobackup.js. Details und Guard: docs/LOAD-ORDER.md -->
 <script>
-// Cache-Buster: jede Seite lädt immer die aktuelle JS-Version (kein Browser-Cache)
+// version.js immer frisch holen; ihre Build-Nummer entscheidet, ob die übrigen Skripte neu geladen werden
+document.write('<scr'+'ipt src="version.js?_='+Date.now()+'"><\/scr'+'ipt>');
+</script>
+<script>
+// Cache-Buster: neuer Build → neu laden, sonst Browser-Cache. Lokal (Entwicklung) immer frisch.
 var _cbv = Date.now();
-document.write('<scr'+'ipt src="version.js?_='+_cbv+'"><\/scr'+'ipt>');
+if (typeof BC_VERSION !== 'undefined' && !/^(localhost|127\.0\.0\.1|\[::1\]|)$/.test(location.hostname)) _cbv = BC_VERSION.build + '-' + BC_VERSION.quelle;
 document.write('<scr'+'ipt src="persistence.js?_='+_cbv+'"><\/scr'+'ipt>');
 document.write('<scr'+'ipt src="bridge.js?_='+_cbv+'"><\/scr'+'ipt>');
 document.write('<scr'+'ipt src="items.js?_='+_cbv+'"><\/scr'+'ipt>');
@@ -3323,17 +3328,25 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
 <!-- ── TAB 3: CRAFT & CURSE ── -->
 <div id="tab-curse" class="tab-pane">
   <div class="curse-topbar">
+    <div class="ct-gruppe ct-haupt">
     <button class="btn btn-primary" onclick="curseScan()">🔍 Scannen</button>
-    <button class="btn btn-secondary" onclick="curseClearAndScan()" title="Alte Einträge löschen und frisch scannen">🔄 Neu scannen</button>
+    <button class="btn btn-neutral" onclick="curseNeuEntfernen()" title="Alle „Neu“-Markierungen entfernen. Gecurste Items werden wieder „Neu“, wenn du ihren Besitzer erneut triffst; die übrigen nur, wenn sie neu dazukommen.">🆕 Neu entfernen</button>
     <div class="btn-sep"></div>
-    <button class="btn btn-neutral" id="csAutoScanBtn" onclick="toggleAutoCurseScan()" title="Automatisch alle 30s scannen">⏰ Auto-Scan</button>
-    <button class="btn btn-neutral" onclick="curseAutoMarkOutfit()" title="Kommentare mit 'outfit' automatisch als Outfit markieren">📝 Auto-Mark</button>
+    <button class="btn btn-neutral" id="curseUrsprungBtn" onclick="curseRestoreUrsprung()" title="Alle Items ablegen und Ursprungs-Outfit wiederherstellen (gesichertes Outfit vor dem letzten Curse; bleibt danach noch 2 Minuten gespeichert)" style="white-space:nowrap">🔄 Ursprung</button>
     <button class="btn btn-neutral" id="curseDefaultOutfitBtn" onclick="captureAndSetCurseDefaultOutfit()" oncontextmenu="clearCurseDefaultOutfit(event)" title="Klicken → aktuelles Outfit merken und nach jedem 💾 Profil automatisch ausrüsten&#10;Rechtsklick → entfernen" style="white-space:nowrap">🏠 Standard-Outfit</button>
-    <button class="btn btn-neutral" id="curseUrsprungBtn" onclick="curseRestoreUrsprung()" title="Alle Items ablegen und Ursprungs-Outfit wiederherstellen (gesichertes Outfit vor dem letzten Curse)" style="white-space:nowrap">🔄 Ursprung</button>
-    <button class="btn btn-neutral" id="curseSafewordBtn" onclick="curseSafewordItem()" title="Führt /safeworditem im BC-Chat aus – sofort, ohne Rückfrage" style="white-space:nowrap">🚫 Safewort</button>
     <button class="btn btn-neutral" id="curseTestBtn" onclick="curseTestToggle()" title="Alle gecurseden Items (ohne Outfit-Tag) der Reihe nach alle 10s anlegen">🎭 Curse-Test</button>
-    <div class="btn-sep"></div>
-    <label class="schalter-regler" title="Nach dem Anziehen (👤, 👗 Code, Ursprungs- und Standard-Outfit) alle 5 s prüfen, ob alles sitzt, und sonst erneut anziehen (höchstens 5-mal)">Nachprüfen
+    <details class="mehr-menu" id="curseMehr">
+      <summary class="btn btn-neutral" title="Selten gebraucht: Auto-Mark, Outfit-Tags leeren, Leeren">⋯ Mehr</summary>
+      <div class="mehr-liste" onclick="document.getElementById('curseMehr').open=false">
+        <button class="btn btn-neutral" onclick="curseAutoMarkOutfit()" title="Kommentare mit 'outfit' automatisch als Outfit markieren">📝 Auto-Mark</button>
+        <button class="btn btn-danger" onclick="clearAllOutfitFlags()" title="Alle Outfit-Tags von allen Items entfernen – zum Neu-Anfangen">🗑️ Outfit-Tags leeren</button>
+        <button class="btn btn-danger" onclick="curseClear()" title="Alle gespeicherten Einträge löschen">🗑️ Leeren</button>
+      </div>
+    </details>
+    <button class="ct-safe btn btn-danger" id="curseSafewordBtn" onclick="curseSafewordItem()" title="Führt /safeworditem im BC-Chat aus – sofort, ohne Rückfrage" style="white-space:nowrap">🚫 Safewort</button>
+    </div>
+    <div class="ct-gruppe ct-neben">
+    <label class="schalter-regler" title="Nach 👗 Code und nach dem Wiederherstellen des Ursprungs-Outfits durch 💾 Profil alle 5 s prüfen, ob alles sitzt, und sonst erneut anziehen (höchstens 5-mal)">Nachprüfen
       <button type="button" class="nv-switch" id="curseNachpruefenSchalter" role="switch" aria-checked="true" onclick="curseNachpruefenUmschalten()"></button>
     </label>
     <div class="btn-sep"></div>
@@ -3343,9 +3356,6 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
       </label>
       <select class="slot-select" id="dauerEmoteSelect" aria-label="Emote auswählen" title="Symbol über dem Kopf, das dauerhaft an bleiben soll" onchange="dauerEmoteWaehlen(this.value)" onfocus="dauerEmoteAuswahlFokus()"></select>
     </div>
-    <div class="btn-sep"></div>
-    <button class="btn btn-danger" onclick="clearAllOutfitFlags()" title="Alle Outfit-Tags von allen Items entfernen – zum Neu-Anfangen">🗑️ Outfit-Tags leeren</button>
-    <button class="btn btn-danger" onclick="curseClear()" title="Alle gespeicherten Einträge löschen">🗑️ Leeren</button>
     <div class="curse-stats">
       <div class="curse-stat">Crafts: <span id="csStat-total">0</span></div>
       <div class="curse-stat">🔮 Cursed: <span id="csStat-cursed">0</span></div>
@@ -3354,6 +3364,7 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
     </div>
     <span id="csScanStatus" style="font-size:.75rem;color:var(--text3)"></span>
     <span id="csAutoScanStatus" style="display:none;font-size:.75rem;color:var(--accent-text)"></span>
+    </div>
   </div>
   <div id="csChangeBadge" style="display:none;padding:4px 10px;font-size:.75rem;background:var(--bg3);border-bottom:1px solid var(--border);color:var(--text2)">
   </div>
@@ -3925,7 +3936,6 @@ document.write('<scr'+'ipt src="bc-autobackup.js?_='+_cbv+'"><\/scr'+'ipt>');
     <label class="schalter-regler">Auto-Screenshot
       <button type="button" class="nv-switch" id="lscgAutoBildSchalter" role="switch" aria-checked="true" onclick="lscgAutoBildUmschalten()"></button>
     </label>
-    <button class="btn" onclick="clearAllLscgScreenshots()" title="Alle Bilder löschen (Codes bleiben)" style="font-size:.75rem;padding:4px 10px;color:#fb7185;border-color:rgba(251,113,133,0.3)">🖼️ Alle Bilder löschen</button>
     <button class="btn" onclick="exportLscgDB()" title="Alle LSCG Outfits mit Bildern als JSON-Datei sichern" style="font-size:.75rem;padding:4px 10px">📤 Export</button>
     <button class="btn" onclick="importLscgDB()" title="LSCG Outfits aus JSON importieren (Merge)" style="font-size:.75rem;padding:4px 10px">📥 Import</button>
     <span id="osAutoScanStatus" style="display:none;font-size:.75rem;color:var(--accent-text);margin-left:4px"></span>
@@ -3952,7 +3962,6 @@ document.write('<scr'+'ipt src="bc-autobackup.js?_='+_cbv+'"><\/scr'+'ipt>');
     <button onclick="mbsWheelExportDB()" class="btn" style="font-size:.6875rem;padding:2px 8px;flex-shrink:0" title="Alle Wheel-Outfits + Bilder als JSON-Datei sichern">📤 Export</button>
     <button onclick="mbsWheelImportDB()" class="btn" style="font-size:.6875rem;padding:2px 8px;flex-shrink:0" title="Wheel-Export-Datei importieren (Merge)">📥 Import</button>
     <button id="wheelGenBtn" onclick="mbsWheelGenerateAll()" class="btn" style="font-size:.6875rem;padding:2px 8px;flex-shrink:0" title="Fehlende Outfit-Bilder und Bilder in niedriger Auflösung neu erstellen (Outfits werden nacheinander lokal angezogen – stehend, ohne Schloss – und fotografiert; ein vorhandenes Bild wird erst ersetzt, wenn das neue fertig ist)">🖼 Alle erstellen</button>
-    <button onclick="mbsWheelClearAllShots()" class="btn" style="font-size:.6875rem;padding:2px 8px;flex-shrink:0;color:#fb7185;border-color:rgba(251,113,133,0.3)" title="Alle Bilder löschen (Outfits bleiben)">🖼️ Bilder löschen</button>
     <button onclick="_mbsWheelPending=false;scanWheelOutfits()" class="btn" style="font-size:.6875rem;padding:2px 8px;flex-shrink:0">🔄 Scannen</button>
   </div>
   <div style="padding-bottom:6px">

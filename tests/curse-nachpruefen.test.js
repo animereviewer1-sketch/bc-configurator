@@ -94,36 +94,15 @@ describe('Ablauf', () => {
     expect(t.w()).not.toBe(null);
   });
 
-  it('👤: legt den Curse an und prüft; ohne bekannten Code wird erst gewartet, dann bei fehlendem Item neu angelegt', () => {
+  it('👤 legt nur an: nie nachprüfen, auch wenn der Schieberegler an ist', () => {
     const t = boot();
     evalIn(t.ctx, "_preCurseSnapshotCode = 'aktiv'");
     t.ctx.wearCurse(KEY, null);
-    expect(t.msgs().map((m) => m.type)).toEqual(['EXEC', 'WEAR_CURSE']);   // erst mitlesen, dann anlegen
-    t.tick(); t.antwort({ bekannt: false, itemDa: true });
-    expect(t.msgs().filter((m) => m.type === 'WEAR_CURSE')).toHaveLength(1);
-    t.tick(); t.antwort({ bekannt: false, itemDa: false });
-    expect(t.msgs().filter((m) => m.type === 'WEAR_CURSE')).toHaveLength(2);
-    expect(t.w()).not.toBe(null);
-  });
-
-  it('👤: mit bekanntem Code werden fehlende Teile direkt angezogen', () => {
-    const t = boot();
-    evalIn(t.ctx, "_preCurseSnapshotCode = 'aktiv'");
-    t.ctx.wearCurse(KEY, null);
-    t.tick();
-    t.antwort({ fehlt: ['Rope'], code: t.packe([{ Group: 'ItemArms', Name: 'Rope' }]), soll: [['ItemArms', 'Rope']] });
-    expect(t.msgs().at(-1).code).toContain('"Rope"');
-    expect(t.msgs().filter((m) => m.type === 'WEAR_CURSE')).toHaveLength(1);
-  });
-
-  it('👤 auf andere Spieler wird nicht nachgeprüft', () => {
-    const t = boot();
-    evalIn(t.ctx, "_preCurseSnapshotCode = 'aktiv'");
-    t.ctx.wearCurse(KEY, 77);
+    expect(t.msgs().map((m) => m.type)).toEqual(['WEAR_CURSE']);
     expect(t.w()).toBe(null);
   });
 
-  it('Ursprung: gilt immer dir, auch wenn im Outfit-Tab ein anderer Spieler gewählt ist, und wird nachgeprüft', () => {
+  it('Ursprung: gilt immer dir, auch wenn im Outfit-Tab ein anderer Spieler gewählt ist; der Knopf prüft nicht nach', () => {
     const t = boot();
     evalIn(t.ctx, `CACHE = { Cloth: { Dress: {} } }; _outfitTargetNum = 55; _preCurseSnapshotCode = 'x';
       PROFILES['__ursprung_temp__'] = { _temp: true, items: [{ group: 'Cloth', asset: 'Dress', colors: ['#fff'] }] };
@@ -132,7 +111,51 @@ describe('Ablauf', () => {
     const code = t.msgs().at(-1).code;
     expect(code).toContain('const TARGET = Player;');
     expect(evalIn(t.ctx, '_outfitTargetNum')).toBe(55);
+    expect(t.w()).toBe(null);
+  });
+
+  const gesichert = () => {
+    const t = boot();
+    evalIn(t.ctx, `CACHE = { Cloth: { Dress: {} } }; _preCurseSnapshotCode = 'x'; _autoOutfitCode = () => {};
+      PROFILES['__ursprung_temp__'] = { _temp: true, items: [{ group: 'Cloth', asset: 'Dress', colors: ['#fff'] }] };`);
+    const da = () => evalIn(t.ctx, "!!PROFILES['__ursprung_temp__']");
+    return { ...t, da };
+  };
+
+  it('Ursprung nach 💾 Profil wird nachgeprüft', () => {
+    const t = gesichert();
+    expect(t.ctx._ursprungAnziehen(true)).toBe(true);
     expect(t.w()).toMatchObject({ ganz: true, soll: [['Cloth', 'Dress']] });
+  });
+
+  it('nach dem Wiederherstellen bleibt die Sicherung 2 Minuten, danach ist sie weg', () => {
+    const t = gesichert();
+    const zeiten = [];
+    t.ctx.setTimeout = (fn, ms) => zeiten.push({ fn, ms });
+    t.ctx.curseRestoreUrsprung();
+    expect(t.da()).toBe(true);
+    t.ctx.curseRestoreUrsprung();   // innerhalb der Zeit noch einmal möglich
+    expect(t.msgs()).toHaveLength(2);
+    zeiten.filter((z) => z.ms === 120000).pop().fn();
+    expect(t.da()).toBe(false);
+    expect(evalIn(t.ctx, '_preCurseSnapshotCode')).toBe(null);
+  });
+
+  it('nächster 👤 innerhalb der 2 Minuten behält die alte Sicherung und stoppt den Ablauf', () => {
+    const t = gesichert();
+    t.ctx.curseRestoreUrsprung();
+    t.ctx.wearCurse(KEY, null);
+    expect(evalIn(t.ctx, '_ursprungAblaufTimer')).toBe(null);
+    expect(t.da()).toBe(true);
+    expect(t.msgs().at(-1).type).toBe('WEAR_CURSE');   // kein neues GET_CHAR_APPEARANCE
+  });
+
+  it('die Sicherung wird nie mitgespeichert', () => {
+    const t = gesichert();
+    let gespeichert;
+    t.ctx.idbSet = (k, v) => { gespeichert = v; };
+    evalIn(t.ctx, "PROFILES['Echt'] = { name: 'Echt', items: [] }; _saveProfilesJetzt();");
+    expect(Object.keys(gespeichert)).toEqual(['Echt']);
   });
 
   it('Ursprung ohne Item-Cache: nichts senden, Sicherung behalten', () => {
@@ -161,14 +184,6 @@ describe('Schieberegler „Nachprüfen“', () => {
     expect(t.w()).not.toBe(null);
   });
 
-  it('aus: 👤 legt nur an, ohne mitzulesen', () => {
-    const t = boot();
-    t.ctx.localStorage = speicher();
-    t.ctx.curseNachpruefenUmschalten();
-    evalIn(t.ctx, "_preCurseSnapshotCode = 'aktiv'");
-    t.ctx.wearCurse(KEY, null);
-    expect(t.msgs().map((m) => m.type)).toEqual(['WEAR_CURSE']);
-  });
 });
 
 describe('📋 Outfitcode kopieren', () => {
@@ -218,5 +233,25 @@ describe('Spiel-Tab: Vergleich', () => {
   it('LSCG „Vulnerable“ aus: Abbruch statt Nachziehen', () => {
     const r = pruefe({ soll: [], curse: { craftName: 'x', hersteller: 5 } }, [], { LSCG: { CursedItemModule: { Vulnerable: false } } });
     expect(r.abbruch).toMatch(/Vulnerable/);
+  });
+});
+
+describe('„Neu entfernen“', () => {
+  it('nimmt jedes Neu-Badge weg, merkt sich die nicht gecursten und lässt neue Funde wieder „Neu“ sein', () => {
+    const t = boot();
+    const gespeichert = {};
+    t.ctx.idbSet = (k, v) => { gespeichert[k] = v; };
+    evalIn(t.ctx, `CURSE_DB = {
+      '5:Collar:Band': { ItemName: 'Collar', CraftName: 'Band', Besitzer: { Nummer: 5 }, IstCursed: true, ZuletztGescannt: Date.now() },
+      '5:Rope:Seil': { ItemName: 'Rope', CraftName: 'Seil', Besitzer: { Nummer: 5 } } };`);
+    const neu = (k) => evalIn(t.ctx, `_getNeuType(CURSE_DB['${k}'])`);
+    expect(neu('5:Collar:Band')).toBe('cursed');
+    expect(neu('5:Rope:Seil')).toBe('normal');
+    t.ctx.curseNeuEntfernen();
+    expect(neu('5:Collar:Band')).toBe(false);
+    expect(neu('5:Rope:Seil')).toBe(false);
+    expect(gespeichert.BC_CURSE_NEU_WEG_v1).toEqual(['5:Rope:Seil']);
+    evalIn(t.ctx, `CURSE_DB['6:Rope:Seil'] = { ItemName: 'Rope', CraftName: 'Seil', Besitzer: { Nummer: 6 } };`);
+    expect(neu('6:Rope:Seil')).toBe('normal');
   });
 });

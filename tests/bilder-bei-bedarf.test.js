@@ -270,35 +270,6 @@ describe('Löschen, wenn das Bild noch nicht im Speicher liegt', () => {
 });
 
 describe('Alles, was das ganze Archiv braucht, lädt es zuerst', () => {
-  it('"Alle LSCG-Bilder löschen": lädt LSCG- und Profil-Bilder, fragt mit der vollen Anzahl, entfernt auch die Profil-Kopien', async () => {
-    const mk = id('all'), fp = id('fp'), key = mk + '|' + fp, kopie = id('kopie'), eigen = id('eigen');
-    await saeen('lscg', [[key, 'data:gleich']]);
-    await saeen('profile', [[kopie, 'data:gleich'], [eigen, 'data:eigen']]);
-    const frage = vi.fn(() => true);
-    const ctx = await boot({ confirm: frage });
-    evalIn(ctx, `LSCG_DB[${J(mk)}] = { name: 'X', versions: [{ fingerprint: ${J(fp)}, code: 'c', ts: 1 }] }; _lscgFpMap[${J(fp)}] = [${J(kopie)}, ${J(eigen)}]; renderOutfitScanTab = function () {};`);
-    const lauf = ctx.clearAllLscgScreenshots();
-    expect(frage).not.toHaveBeenCalled();
-    await lauf;
-    await ctx._saveLscgScreenshotsJetzt();
-    await ctx._saveProfileScreenshotsJetzt();
-    expect(frage).toHaveBeenCalledTimes(1);
-    expect((await ctx.idbScreenshotGetAll('lscg'))[key]).toBeUndefined();
-    expect(await dbBild(ctx, 'profile', kopie)).toBeUndefined();
-    expect(await dbBild(ctx, 'profile', eigen)).toBe('data:eigen');
-  });
-
-  it('"Alle Wheel-Bilder löschen": lädt zuerst, bei "Nein" bleiben alle Bilder in der Datenbank', async () => {
-    const fp = 'Cloth:' + id('ww');
-    await saeen('wheel', [[fp, 'data:w']]);
-    const frage = vi.fn(() => false);
-    const ctx = await boot({ confirm: frage });
-    await ctx.mbsWheelClearAllShots();
-    await ctx._saveMbsWheelShotsJetzt();
-    expect(frage).toHaveBeenCalledTimes(1);
-    expect(await dbBild(ctx, 'wheel', fp)).toBe('data:w');
-  });
-
   it('Screenshot-Export enthält auch die nicht geladenen Bilder', async () => {
     const k = id('ex');
     await saeen('profile', [[k + 'p', 'data:p']]);

@@ -817,3 +817,38 @@ html[data-ui="nova"] {
 @media (max-width: 560px) {
   html[data-ui="nova"] .nv-top-search { display: none; }
 }
+
+/* Craft & Curse: Menü „⋯ Mehr“ für selten Gebrauchtes */
+.mehr-menu { position: relative; }
+.mehr-menu > summary { list-style: none; cursor: pointer; user-select: none; }
+.mehr-menu > summary::-webkit-details-marker { display: none; }
+.mehr-liste { position: absolute; top: calc(100% + 6px); right: 0; z-index: 60; display: flex; flex-direction: column; align-items: stretch;
+  gap: 6px; padding: 8px; min-width: 200px; background: #14171f; border: 1px solid rgba(255,255,255,.12); border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0,0,0,.5); }
+.mehr-liste .btn { white-space: nowrap; justify-content: flex-start; }
+
+/* Craft & Curse: Leiste in zwei Gruppen. Breit: eine Zeile mit Safewort ganz rechts; Halbbild: jede Gruppe eine eigene Zeile. */
+.ct-gruppe { display: contents; }
+.zeilenumbruch { display: none; }
+.ct-safe { order: 10; }
+.ct-haupt .mehr-menu { order: 9; }
+@media (max-width: 1700px) {
+  .ct-gruppe { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; flex-basis: 100%; min-width: 0; }
+  .ct-safe { order: 0; }
+  /* erste Zeile eng: auch mit „Test stoppen“ und „Standard-Outfit ✓“ bleibt Safewort oben */
+  .ct-haupt { gap: 6px; }
+  .ct-haupt .btn-sep { margin: 0; }
+  html[data-ui="nova"] .ct-haupt .btn { padding-left: 9px; padding-right: 9px; white-space: nowrap; }
+  .ct-haupt .mehr-menu { order: 0; margin-left: auto; }
+  /* zweite Zeile knapp halten, damit die Zähler nicht in eine dritte rutschen */
+  .ct-neben { gap: 8px; }
+  .ct-neben .dauer-emote select { max-width: 190px; }
+  .ct-neben .curse-stats { gap: 4px; flex-wrap: nowrap; }
+  html[data-ui="nova"] .ct-neben .curse-stat { padding-left: 6px; padding-right: 6px; font-size: .6875rem; white-space: nowrap; }
+  .ct-neben #csScanStatus:empty { display: none; }
+  /* Outfit & Profile: Suche, Filter und Aktionen je in eigener Zeile, Code-Spalte schmaler */
+  .zeilenumbruch { display: block; flex-basis: 100%; height: 0; }
+}
+@media (min-width: 921px) and (max-width: 1700px) {
+  html[data-ui="nova"] .outfit-tab-layout { grid-template-columns: minmax(0, 1fr) 300px; }
+}

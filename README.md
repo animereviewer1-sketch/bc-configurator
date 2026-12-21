@@ -74,7 +74,7 @@ javascript:(function(){let s=document.createElement('script');s.src='https://ani
 
 | Tab | Was es macht |
 |---|---|
-| **Craft & Curse** | Scannt alle Crafts und Curses der Personen im aktuellen Raum. Curse auf dich selbst oder eine andere Person anlegen, Outfit-Tags vergeben, Auto-Scan alle 30 s, Curse-Test der Reihe nach. |
+| **Craft & Curse** | Scannt alle Crafts und Curses der Personen im aktuellen Raum. Curse auf dich selbst oder eine andere Person anlegen, Outfit-Tags vergeben, automatischer Scan beim Raumbeitritt und wenn jemand dazukommt, „Neu entfernen“, Curse-Test der Reihe nach. |
 | **LSCG Outfits** | Erfasst LSCG-Outfit-Codes der Spieler im Raum, mit Screenshot pro Outfit. |
 | **MBS Wheel** | Liest die MBS-Fortune-Wheel-Itemsets der Spieler im Raum. Karten mit Bild, Favoriten je Spieler und je Outfit, Duplikaterkennung über den Outfit-Fingerprint. |
 | **Locks** | Zeigt alle aktiven Locks, erlaubt Bearbeiten (Timer, Kombination, Passwort) und das Entfernen festgefahrener DOGS-Locks. |

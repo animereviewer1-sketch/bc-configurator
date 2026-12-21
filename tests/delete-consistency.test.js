@@ -76,12 +76,6 @@ describe('Bestätigtes Löschen hinterlässt keine verwaisten Kopien (STAB-10)',
     expect(result.Fremd).toBe('data:other');
   });
 
-  it('clearAllLscgScreenshots leert LSCG_SCREENSHOTS und alle identischen Profil-Kopien, LSCG_DB bleibt', () => {
-    ctx.clearAllLscgScreenshots();
-    expect(profShots(ctx)).toEqual({ Anna_v2b: 'data:manual', Fremd: 'data:other' });
-    expect(evalIn(ctx, 'Object.keys(LSCG_DB).length')).toBe(2);
-  });
-
   it('Helfer-Vertrag: _removeLscgScreenshotFromProfiles(fp, img) entfernt nur identische Slots und liefert die Anzahl', () => {
     expect(ctx._removeLscgScreenshotFromProfiles('FP2', 'data:img1')).toBe(1); // nur Anna_v2c
     expect(ctx._removeLscgScreenshotFromProfiles(null, 'x')).toBe(0);

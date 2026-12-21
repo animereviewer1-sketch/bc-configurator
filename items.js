@@ -605,14 +605,15 @@ try {
 } catch (e) {}
 
 function _saveProfilesJetzt() {
-  idbSet('BC_PROFILES_v12', PROFILES);
+  const bestand = Object.fromEntries(Object.entries(PROFILES).filter(([, p]) => !p?._temp));
+  idbSet('BC_PROFILES_v12', bestand);
   // Spiegel im localStorage als Rueckfallebene. JSON.stringify plus der
   // synchrone Schreibvorgang blockieren den Hauptthread, darum gebuendelt.
   // Nur bei kleinen Bestaenden: der localStorage fasst ~5 MB. Tausende Profile passen nicht hinein – der Spiegel fuellte ihn dann
   // bis zum Rand, und alles andere dort (Favoriten, Einstellungen) liess sich nicht mehr speichern; ausserdem blockierte das
   // Serialisieren von zig MB bei jedem Speichern. Die Datenbank (oben) ist der verlaessliche Speicher.
-  if (Object.keys(PROFILES).length <= 500) {
-    try { localStorage.setItem('BC_PROFILES_v11', JSON.stringify(PROFILES)); } catch(e) {}
+  if (Object.keys(bestand).length <= 500) {
+    try { localStorage.setItem('BC_PROFILES_v11', JSON.stringify(bestand)); } catch(e) {}
   }
 }
 function _saveProfiles() {
@@ -4097,7 +4098,7 @@ function _handleCanvasPreviewData(data) {
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<title>#${membNum} – ${name}</title>
+<title>#${escHtml(membNum)} – ${escHtml(name)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -4132,11 +4133,11 @@ body{display:flex;align-items:flex-start;justify-content:center;padding:32px 16p
   <div class="card-header">
     <div class="dot"></div>
     <div>
-      <div class="card-title">${name}</div>
-      <div class="card-sub">#${membNum}</div>
+      <div class="card-title">${escHtml(name)}</div>
+      <div class="card-sub">#${escHtml(membNum)}</div>
     </div>
   </div>
-  <div class="img-wrap"><img src="${data.data}" alt="${name}"></div>
+  <div class="img-wrap"><img src="${escHtml(data.data)}" alt="${escHtml(name)}"></div>
   <div class="card-footer">
     <span class="badge badge-green">✅ Canvas OK</span>
     <span class="badge">${itemCount} Items</span>
@@ -6120,28 +6121,6 @@ setInterval(() => {
   if (_activeTab === 'bot' && Object.keys(_evIntervalStatus).length) _renderIntervalCountdowns();
 }, 1000);
 
-// ── Auto-Curse-Scan ───────────────────────────────────────────
-let _autoCurseScanTimer = null;
-function toggleAutoCurseScan() {
-  const btn = document.getElementById('csAutoScanBtn');
-  if (_autoCurseScanTimer) {
-    clearInterval(_autoCurseScanTimer);
-    _autoCurseScanTimer = null;
-    if (btn) { btn.textContent = '⏰ Auto-Scan'; btn.classList.remove('on'); }
-    showStatus('⏰ Auto-Scan deaktiviert', 'info');
-  } else {
-    _autoCurseScanTimer = setInterval(() => {
-      if (_connected) {
-        // Kein GET_CACHE hier: buildBCCache() ist sehr teuer (komplettes Asset-Array
-        // + Funktions-Parsing) und für den Curse-Scan nicht nötig → verursachte Freezes.
-        _sendCurseScanRequest(true);
-      }
-    }, 30000);
-    if (btn) { btn.textContent = '⏰ Auto (30s)'; btn.classList.add('on'); }
-    showStatus('⏰ Auto-Scan aktiv – alle 30s', 'success');
-  }
-}
-
 // ── Change-Detection für Curse-Scan ──────────────────────────
 function _showChangeBadge(added, updated) {
   const el = document.getElementById('csChangeBadge');
@@ -6459,8 +6438,12 @@ function toggleCurseFilterPanel(e) {
 //   'normal'  → nicht-gecurstes Item ohne Outfit-Tag: nie angewendet ODER angewendet vor <5min
 //   'cursed'  → gecurstes Item ohne Outfit-Tag: in letzter Stunde gescannt
 //   false     → kein Badge
+// Von Hand abgehakte Einträge („Neu entfernen“): für nicht gecurste Items, die sonst bis zum Anziehen „Neu“ blieben
+const CURSE_NEU_WEG_KEY = 'BC_CURSE_NEU_WEG_v1';
+const CURSE_NEU_WEG = new Set();
+function _curseNeuKey(entry) { return (entry.Besitzer?.Nummer ?? '') + ':' + entry.ItemName + ':' + entry.CraftName; }
 function _getNeuType(entry) {
-  const k   = (entry.Besitzer?.Nummer ?? '') + ':' + entry.ItemName + ':' + entry.CraftName;
+  const k   = _curseNeuKey(entry);
   const now = Date.now();
   if (entry.IstCursed) {
     // Curse-Neu: in letzter Stunde gescannt → Neu; egal ob Outfit-Tag gesetzt
@@ -6468,7 +6451,7 @@ function _getNeuType(entry) {
     return fresh ? 'cursed' : false;
   }
   // Normal-Items: Outfit-Tag gesetzt → nie Neu
-  if (CURSE_OUTFIT_FLAGS[k]) return false;
+  if (CURSE_OUTFIT_FLAGS[k] || CURSE_NEU_WEG.has(k)) return false;
   // Normal-Neu: nie angewendet → immer Neu; angewendet → noch 5min sichtbar, dann weg
   const appliedAt = CURSE_APPLIED_TS[k];
   if (!appliedAt) return 'normal';
@@ -6476,6 +6459,14 @@ function _getNeuType(entry) {
 }
 // Compat-Wrapper fuer Filter-Logik
 function _isNeu(entry) { return !!_getNeuType(entry); }
+
+// Das „⋯ Mehr“-Menü schließt sich beim Klick daneben
+try {
+  document.addEventListener('click', (ev) => {
+    const m = document.getElementById('curseMehr');
+    if (m && m.open && !m.contains(ev.target)) m.open = false;
+  });
+} catch (e) {}
 
 function toggleCurseFilter(key) {
   if (_curseActiveFilters.has(key)) {
@@ -7074,6 +7065,19 @@ function wearCurseByData(btn) {
 const _URSPRUNG_PROFILE_KEY = '__ursprung_temp__';
 let _preCurseSnapshotCode = null;   // gesetzt sobald Snapshot-Items vorliegen (Sentinel für "aktiv")
 let _pendingPreCurseSnapshotCb = null;
+// Nach dem Wiederherstellen (🔄 Ursprung oder 💾 Profil) bleibt die Sicherung noch so lange erhalten, erst dann ist sie weg.
+// Solange nichts wiederhergestellt wurde, bleibt sie unbegrenzt.
+const CURSE_URSPRUNG_HALTEN_MS = 2 * 60 * 1000;
+let _ursprungAblaufTimer = null;   // gesetzt = wiederhergestellt, die 2 Minuten laufen
+
+function _ursprungAblaufStarten() {
+  clearTimeout(_ursprungAblaufTimer);
+  _ursprungAblaufTimer = setTimeout(() => {
+    _ursprungAblaufTimer = null;
+    _preCurseSnapshotCode = null;
+    delete PROFILES[_URSPRUNG_PROFILE_KEY];
+  }, CURSE_URSPRUNG_HALTEN_MS);
+}
 
 function wearCurse(dbKey, targetNum) {
   if (!_connected) { showStatus('❌ Nicht verbunden', 'error'); return; }
@@ -7083,6 +7087,29 @@ function wearCurse(dbKey, targetNum) {
   const effGruppe = _getEffectiveGruppe(entry, dbKey);   // von Hand gesetzt, erkannt oder aus dem Cache
   const effectiveEntry = effGruppe !== entry.Gruppe ? { ...entry, Gruppe: effGruppe } : entry;
   CURSE_APPLIED_TS[dbKey] = Date.now();
+
+  // Erst Standard-Outfit (falls gesetzt), dann der Curse
+  const mitStandard = () => {
+    if (CURSE_DEFAULT_OUTFIT_CODE) {
+      bcSend({ type: 'EXEC', code: _applyBundleWithSync(CURSE_DEFAULT_OUTFIT_CODE) });
+      showStatus('🏠 Standard-Outfit wird ausgerüstet…', 'info');
+      setTimeout(() => {
+        _curseAnlegen(dbKey, null, effectiveEntry);
+        showStatus('⏳ Curse wird angelegt…', 'info');
+      }, 2000);
+    } else {
+      _curseAnlegen(dbKey, null, effectiveEntry);
+      showStatus('⏳ Curse wird angelegt…', 'info');
+    }
+  };
+
+  // Nächster Curse innerhalb der 2 Minuten: die Sicherung bleibt die alte (nicht neu aufnehmen) und läuft nicht mehr ab
+  if (!targetNum && _ursprungAblaufTimer !== null) {
+    clearTimeout(_ursprungAblaufTimer);
+    _ursprungAblaufTimer = null;
+    mitStandard();
+    return;
+  }
 
   // Nur bei Selbst-Anwendung ohne aktiven Snapshot: Outfit sichern + Standard-Outfit + Curse
   if (!targetNum && !_preCurseSnapshotCode) {
@@ -7113,19 +7140,7 @@ function wearCurse(dbKey, targetNum) {
 
     bcSend({ type: 'GET_CHAR_APPEARANCE', memberNum: null, reqId });
 
-    _pendingPreCurseSnapshotCb = function() {
-      if (CURSE_DEFAULT_OUTFIT_CODE) {
-        bcSend({ type: 'EXEC', code: _applyBundleWithSync(CURSE_DEFAULT_OUTFIT_CODE) });
-        showStatus('🏠 Standard-Outfit wird ausgerüstet…', 'info');
-        setTimeout(() => {
-          _curseAnlegen(dbKey, null, effectiveEntry);
-          showStatus('⏳ Curse wird angelegt…', 'info');
-        }, 2000);
-      } else {
-        _curseAnlegen(dbKey, null, effectiveEntry);
-        showStatus('⏳ Curse wird angelegt…', 'info');
-      }
-    };
+    _pendingPreCurseSnapshotCb = mitStandard;
     return;
   }
 
@@ -7135,7 +7150,7 @@ function wearCurse(dbKey, targetNum) {
 }
 
 // ── Nachprüfen: sitzt das Outfit noch? ─────────────────────────────────
-// Nach dem Anziehen (👤, 👗 Code, Ursprungs-/Standard-Outfit) wird alle 5 s im Spiel nachgesehen, ob alle Teile da sind. Fehlt
+// Nur nach 👗 Code und nach dem Wiederherstellen des Ursprungs-Outfits durch 💾 Profil wird alle 5 s im Spiel nachgesehen, ob alle Teile da sind. Fehlt
 // etwas (BC ist auf das alte Outfit zurückgesprungen), wird erneut angezogen und wieder 5 s gewartet – bis alles sitzt, höchstens
 // CURSE_PRUEF_MAX-mal. Beendet wird sie durch 💾 Profil, einen neuen Klick, Safewort und jede andere Aktion des Tools im Spiel.
 const CURSE_PRUEF_MS = 5000;
@@ -7155,7 +7170,7 @@ function curseNachpruefenUmschalten() {
   try { localStorage.setItem(CURSE_PRUEF_KEY, an ? '1' : '0'); } catch (e) { console.warn('[Curse] Nachprüfen speichern:', e); }
   if (!an) _curseWaechterStopp();
   _curseNachpruefenZeigen();
-  showStatus(an ? '🔁 Nachprüfen an: nach dem Anziehen wird alle 5 s kontrolliert' : '⏹ Nachprüfen aus: es wird nur einmal angezogen', 'info');
+  showStatus(an ? '🔁 Nachprüfen an: bei 👗 Code und bei 💾 Profil (Ursprungs-Outfit) wird alle 5 s kontrolliert' : '⏹ Nachprüfen aus: es wird nur einmal angezogen', 'info');
 }
 try {
   if (document.readyState !== 'loading') setTimeout(_curseNachpruefenZeigen, 0); else document.addEventListener('DOMContentLoaded', _curseNachpruefenZeigen);
@@ -7179,13 +7194,12 @@ function _curseMitRaumSync(code) {
     + 'catch(e){console.warn("[BCU] Raum-Sync:",e.message);}},800);';
 }
 
-// plan: { name, soll: [[Gruppe, Asset]] | null, ganz: nichts Zusätzliches erlaubt, curse: {craftName, hersteller} | null,
-//         curseWeg: Curse-Item darf nicht mehr getragen werden, erwartetCode: auf den Outfitcode des Curse warten,
-//         anwenden(plan): erneut anziehen (still senden) }
+// plan: { name, soll: [[Gruppe, Asset]], ganz: nichts Zusätzliches erlaubt, curse: {craftName, hersteller} | null,
+//         curseWeg: Curse-Item darf nicht mehr getragen werden, anwenden(): erneut anziehen (still senden) }
 function _curseWaechterStart(plan) {
   _curseWaechterStopp();
   if (!curseNachpruefenAn()) return;
-  _curseWaechter = { ...plan, id: 'cw_' + Date.now() + '_' + (++_curseWaechterNr), versuche: 0, ohneCode: 0 };
+  _curseWaechter = { ...plan, id: 'cw_' + Date.now() + '_' + (++_curseWaechterNr), versuche: 0 };
   _curseWaechterPlanen(_curseWaechter);
 }
 
@@ -7204,7 +7218,7 @@ function _curseWaechterPruefen(w) {
   // Während einer Aufnahme trägt die Figur absichtlich etwas anderes – später nachsehen
   if (_aufnahmeLaeuft()) { _curseWaechterPlanen(w); return; }
   const cfg = { reqId: w.id, ORIGIN: TOOL_ORIGIN, soll: w.soll || null, ganz: !!w.ganz, curse: w.curse || null };
-  bcSend({ type: 'EXEC', code: '(' + _curseOutfitPruefLogik.toString() + ')(' + JSON.stringify(cfg) + ',' + _curseCodeAufbereiten.toString() + ');' }, true);
+  bcSend({ type: 'EXEC', code: '(' + _curseOutfitPruefLogik.toString() + ')(' + JSON.stringify(cfg) + ');' }, true);
 }
 
 function _curseWaechterAntwort(d) {
@@ -7212,18 +7226,14 @@ function _curseWaechterAntwort(d) {
   if (!w || d.reqId !== w.id) return;
   if (d.err || d.abbruch) { _curseWaechterStopp(); showStatus('⚠️ Nachprüfen beendet: ' + (d.abbruch || d.err), 'error'); return; }
   if (_aufnahmeLaeuft()) { _curseWaechterPlanen(w); return; }
-  if (d.code) { w.code = d.code; w.soll = d.soll; }
-  let ok;
-  if (d.bekannt) ok = !d.fehlt.length && !d.fremd.length && !(w.curseWeg && d.itemDa);
-  else if (d.itemDa && w.erwartetCode && ++w.ohneCode <= 2) { _curseWaechterPlanen(w); return; }   // LSCG fragt den Code erst noch an
-  else ok = d.itemDa;
+  const ok = !d.fehlt.length && !d.fremd.length && !(w.curseWeg && d.itemDa);
   if (ok) {
     _curseWaechterStopp();
-    showStatus(d.bekannt ? '✅ „' + w.name + '“ sitzt vollständig' : '✅ „' + w.name + '“: Item sitzt (Outfitcode unbekannt, Rest nicht geprüft)', 'success');
+    showStatus('✅ „' + w.name + '“ sitzt vollständig', 'success');
     return;
   }
   const was = [d.fehlt?.length ? 'fehlt: ' + d.fehlt.join(', ') : '', d.fremd?.length ? 'zu viel: ' + d.fremd.join(', ') : '',
-    w.curseWeg && d.itemDa ? 'Curse-Item wieder dran' : '', !d.bekannt && !d.itemDa ? 'Curse-Item fehlt' : ''].filter(Boolean).join(' · ');
+    w.curseWeg && d.itemDa ? 'Curse-Item wieder dran' : ''].filter(Boolean).join(' · ');
   if (w.versuche >= CURSE_PRUEF_MAX) { _curseWaechterStopp(); showStatus('❌ „' + w.name + '“ sitzt nach ' + CURSE_PRUEF_MAX + ' Versuchen nicht – ' + was, 'error'); return; }
   w.versuche++;
   if (w.anwenden(w) === false) { _curseWaechterStopp(); return; }
@@ -7245,30 +7255,13 @@ function _curseCodeAufbereiten(code) {
 }
 
 // Läuft im Spiel-Tab (per toString): vergleicht das Getragene mit dem Soll. Verglichen werden nur Items und Kleidung.
-function _curseOutfitPruefLogik(cfg, aufbereiten) {
+function _curseOutfitPruefLogik(cfg) {
   const melde = (extra) => window.__BCK_popupRef.postMessage(
     Object.assign({ app: 'BCKonfigurator', type: 'CURSE_PRUEF_DATA', reqId: cfg.reqId }, extra), cfg.ORIGIN);
   try {
     const k = cfg.curse;
     if (k && Player.LSCG?.CursedItemModule?.Vulnerable === false) { melde({ abbruch: 'LSCG „Vulnerable“ ist aus (Safewort?)' }); return; }
-    let soll = cfg.soll, code = null;
-    if (!soll && k) {
-      let roh = window.__BCU_curseCodes?.[k.hersteller + ':' + k.craftName] ?? null;
-      if (!roh) {
-        try {
-          const aktiv = Player.LSCG?.StateModule?.states?.find(z => z.type === 'cursed-item')?.extensions?.outfits;
-          roh = (aktiv ? JSON.parse(LZString.decompressFromBase64(aktiv)) : [])
-            .find(a => a?.Crafter === k.hersteller && a.ItemName === k.craftName)?.OutfitCode ?? null;
-        } catch (x) { console.warn('[BCU] Curse-Prüfung: aktive Curses nicht lesbar:', x.message); }
-      }
-      if (roh) {
-        try {
-          code = aufbereiten(roh);
-          soll = JSON.parse(LZString.decompressFromBase64(code))
-            .filter(b => !(b.Craft?.Name === k.craftName && b.Craft?.MemberNumber === k.hersteller)).map(b => [b.Group, b.Name]);
-        } catch (x) { code = null; soll = null; }
-      }
-    }
+    const soll = cfg.soll;
     const zaehlt = (g) => !!g && (g.Category === undefined || g.Category === 'Item' || g.Clothing === true);
     const getragen = Player.Appearance.filter(i => i?.Asset?.Group);
     const fehlt = (soll || []).filter(([g, n]) => {
@@ -7280,61 +7273,12 @@ function _curseOutfitPruefLogik(cfg, aufbereiten) {
     const fremd = cfg.ganz && soll ? getragen.filter(i => i.Asset.Name && i.Asset.Group.AllowNone !== false && zaehlt(i.Asset.Group)
       && !gruppen.has(i.Asset.Group.Name)).map(i => i.Asset.Name) : [];
     const itemDa = !!k && getragen.some(i => i.Craft?.Name === k.craftName && i.Craft?.MemberNumber === k.hersteller);
-    melde({ bekannt: !!soll, soll, code, fehlt, fremd, itemDa });
+    melde({ fehlt, fremd, itemDa });
   } catch (x) { melde({ err: x.message }); }
 }
 
-// Läuft im Spiel-Tab (per toString): liest 60 s lang LSCGs Antwort zu genau diesem Curse mit und merkt sich den Outfitcode
-function _curseMitschnittLogik(k) {
-  if (window.__BCU_curseMitschnittStop) window.__BCU_curseMitschnittStop();
-  const schluessel = k.hersteller + ':' + k.craftName;
-  if (window.__BCU_curseCodes) delete window.__BCU_curseCodes[schluessel];
-  const orig = console.debug;
-  let an = true, timer = null;
-  function haken(...args) {
-    if (an) {
-      try {
-        const text = String(args[0]);
-        const m = /^Receiving cursed item response: (\d+) -- /.exec(text);
-        if (m && Number(m[1]) === k.hersteller) {
-          const item = JSON.parse(text.slice(m[0].length)).args.find(a => a.name === 'item')?.value;
-          if (item?.OutfitCode && item.ItemName === k.craftName) {
-            window.__BCU_curseCodes = window.__BCU_curseCodes || {};
-            window.__BCU_curseCodes[schluessel] = item.OutfitCode;
-          }
-        }
-      } catch (x) { console.warn('[BCU] Curse-Mitschnitt:', x.message); }
-    }
-    return orig.apply(this, args);
-  }
-  const ende = () => { an = false; clearTimeout(timer); if (console.debug === haken) console.debug = orig; delete window.__BCU_curseMitschnittStop; };
-  console.debug = haken;
-  timer = setTimeout(ende, 60000);
-  window.__BCU_curseMitschnittStop = ende;
-}
-
-// Curse-Item anlegen; bei dir selbst mit Nachprüfen (nicht während des Curse-Tests, der steuert seinen Ablauf selbst)
 function _curseAnlegen(dbKey, targetNum, entry) {
-  const pruefen = targetNum == null && !_ctRunning && curseNachpruefenAn();
-  const hersteller = Number(entry.Craft?.MemberNumber ?? entry.Besitzer?.Nummer);
-  const curse = entry.Craft && hersteller ? { craftName: entry.Craft.Name ?? entry.CraftName, hersteller } : null;
-  const mitschnitt = () => { if (curse) bcSend({ type: 'EXEC', code: '(' + _curseMitschnittLogik.toString() + ')(' + JSON.stringify(curse) + ');' }, true); };
-  if (pruefen) mitschnitt();
-  const nachricht = { type: 'WEAR_CURSE', dbKey, targetNum, entry };
-  if (!bcSend(nachricht) || !pruefen) return;
-  _curseWaechterStart({
-    name: entry.CraftName || entry.ItemName, curse, soll: curse ? null : [[entry.Gruppe, entry.ItemName]],
-    erwartetCode: !!(curse && (entry.IstCursed || entry.IstLSCGCurse)),
-    anwenden: (w) => {
-      // Ist der Outfitcode bekannt, wird er direkt angezogen (LSCG startet denselben Curse nicht sofort neu)
-      const teile = w.code ? _curseOutfitTeile(w.code, curse) : null;
-      if (teile?.length) {
-        return bcSend({ type: 'EXEC', code: _curseMitRaumSync(_oiBuildExecCode(LZString.compressToBase64(JSON.stringify(teile)), { ergaenzen: true })) }, true);
-      }
-      mitschnitt();
-      return bcSend(nachricht, true);
-    },
-  });
+  bcSend({ type: 'WEAR_CURSE', dbKey, targetNum, entry });
 }
 
 // ── Curse → Outfitcode holen und anziehen (verbuggte Curses) ────────────
@@ -7734,12 +7678,6 @@ function _applyCurseDefaultOutfit() {
     const code = _curseMitRaumSync(_applyBundleWithSync(CURSE_DEFAULT_OUTFIT_CODE));
     if (!bcSend({ type: 'EXEC', code })) return;
     showStatus('🏠 Standard-Outfit ausgerüstet', 'success');
-    if (_ctRunning) return;   // der Curse-Test steuert seinen Ablauf selbst
-    const teile = JSON.parse(LZString.decompressFromBase64(CURSE_DEFAULT_OUTFIT_CODE));
-    _curseWaechterStart({
-      name: 'Standard-Outfit', soll: teile.map(t => [t.Group, t.Name]), ganz: true,
-      anwenden: () => bcSend({ type: 'EXEC', code }, true),
-    });
   } catch(e) {
     showStatus('❌ Standard-Outfit konnte nicht angewendet werden: ' + e.message, 'error');
   }
@@ -7987,13 +7925,13 @@ function curseRestoreUrsprung() {
     showStatus('⚠️ Kein Ursprungs-Outfit gespeichert – erst einen Curse per 👤 anwenden', 'info');
     return;
   }
-  if (_ursprungAnziehen()) showStatus('🔄 Ursprungs-Outfit wiederhergestellt', 'success');
+  if (_ursprungAnziehen(false)) showStatus('🔄 Ursprungs-Outfit wiederhergestellt', 'success');
   else showStatus('❌ Kein Code generiert – Cache geladen?', 'error');
 }
 
-// Zieht das gesicherte Ursprungs-Outfit DIR an (auch wenn im Outfit-Tab ein anderer Spieler gewählt ist) und prüft nach.
+// Zieht das gesicherte Ursprungs-Outfit DIR an (auch wenn im Outfit-Tab ein anderer Spieler gewählt ist); pruefen: danach nachsehen.
 // false, wenn kein Code gebaut werden kann (z. B. ohne Item-Cache) – dann bleibt die Sicherung erhalten.
-function _ursprungAnziehen() {
+function _ursprungAnziehen(pruefen) {
   const gesichert = PROFILES[_URSPRUNG_PROFILE_KEY];
   if (!_preCurseSnapshotCode || !gesichert || !Object.keys(CACHE).length) return false;
   const ziel = _outfitTargetNum;
@@ -8007,10 +7945,8 @@ function _ursprungAnziehen() {
   const code = '(function(){\n' + outfit + '\n})();';
   const soll = gesichert.items.map(i => [i.group, i.asset]);
   if (!bcSend({ type: 'EXEC', code })) return false;
-  // Sicherung leeren → nächster Curse startet frisch
-  _preCurseSnapshotCode = null;
-  delete PROFILES[_URSPRUNG_PROFILE_KEY];
-  _curseWaechterStart({ name: 'Ursprungs-Outfit', soll, ganz: true, anwenden: () => bcSend({ type: 'EXEC', code }, true) });
+  _ursprungAblaufStarten();   // Sicherung noch 2 Minuten behalten
+  if (pruefen) _curseWaechterStart({ name: 'Ursprungs-Outfit', soll, ganz: true, anwenden: () => bcSend({ type: 'EXEC', code }, true) });
   return true;
 }
 
@@ -8175,7 +8111,7 @@ function curseSaveAsProfile(rowIdOrDbKey) {
 
   // Nach dem Speichern: Mein Outfit wiederherstellen (falls Snapshot da), sonst Standard-Outfit
   const afterSave = () => {
-    if (_connected && _ursprungAnziehen()) showStatus('👗 Mein Outfit wiederhergestellt', 'success');
+    if (_connected && _ursprungAnziehen(true)) showStatus('👗 Mein Outfit wiederhergestellt', 'success');
     else _applyCurseDefaultOutfit();
   };
 
@@ -8348,14 +8284,21 @@ function setCurseGruppe(dbKey, value, cellEl) {
   showStatus('\u2705 Gruppe gesetzt: ' + trimmed, 'success');
 }
 
-function curseResetNeuTimestamps() {
-  const entries = Object.values(CURSE_DB);
-  if (!entries.length) { showStatus('ℹ️ Keine Einträge vorhanden', 'info'); return; }
-  let count = 0;
-  entries.forEach(e => { if (e.ZuletztGescannt) { delete e.ZuletztGescannt; count++; } });
-  _saveCurseDB();
+// Entfernt jedes „Neu“-Badge. Gecurste Items: Scan-Zeit weg – der nächste Fund im Raum setzt sie wieder. Übrige: als gesehen merken.
+function curseNeuEntfernen() {
+  let count = 0, cursed = 0, normal = 0;
+  for (const dbKey in CURSE_DB) {
+    const e = CURSE_DB[dbKey];
+    if (!_isNeu(e)) continue;
+    count++;
+    if (e.IstCursed) { delete e.ZuletztGescannt; cursed++; }
+    else { CURSE_NEU_WEG.add(_curseNeuKey(e)); normal++; }
+  }
+  if (!count) { showStatus('ℹ️ Nichts ist als „Neu“ markiert', 'info'); return; }
+  if (cursed) _saveCurseDB();
+  if (normal) idbSet(CURSE_NEU_WEG_KEY, [...CURSE_NEU_WEG]);
   if (_activeTab === 'curse') renderCurseTab();
-  showStatus('🗑️ ' + count + ' Neu-Timestamps gelöscht', 'success');
+  showStatus('✅ „Neu“ bei ' + count + ' Einträgen entfernt', 'success');
 }
 
 function curseClear() {
@@ -8366,25 +8309,11 @@ function curseClear() {
   CURSE_LSCG       = {};
   CURSE_CACHE_LSCG = {};
   _saveCurseDB();
+  CURSE_NEU_WEG.clear();   // ein frischer Bestand beginnt wieder mit „Neu“
+  idbSet(CURSE_NEU_WEG_KEY, []);
   _updateCurseStats();
   renderCurseTab();
   showStatus('🗑️ Datenbank geleert', 'success');
-}
-
-function curseClearAndScan() {
-  const total = Object.keys(CURSE_DB).length;
-  const msg = total
-    ? 'Alle ' + total + ' Einträge löschen und dann neu scannen?'
-    : 'Neu scannen?';
-  if (!confirm(msg)) return;
-  CURSE_DB         = {};
-  CURSE_LSCG       = {};
-  CURSE_CACHE_LSCG = {};
-  _saveCurseDB();
-  _updateCurseStats();
-  renderCurseTab();
-  curseScan();
-  showStatus('🔄 Datenbank geleert – Scan läuft...', 'info');
 }
 
 // ── Load curse DB + comments + favourites from IndexedDB on startup ────
@@ -8421,6 +8350,8 @@ function curseClearAndScan() {
     if (comments) Object.assign(CURSE_COMMENTS, comments);
     const favs = await idbGet('BC_CURSE_FAV_v1');
     if (Array.isArray(favs)) favs.forEach(k => CURSE_FAVOURITES.add(k));
+    const neuWeg = await idbGet(CURSE_NEU_WEG_KEY);
+    if (Array.isArray(neuWeg)) neuWeg.forEach(k => CURSE_NEU_WEG.add(k));
     // Fallback: separaten Outfit-Key prüfen (für ältere gespeicherte Daten)
     const outfitFlags = await idbGet('BC_CURSE_OUTFIT_v1');
     if (outfitFlags && typeof outfitFlags === 'object') Object.assign(CURSE_OUTFIT_FLAGS, outfitFlags);
@@ -11744,12 +11675,6 @@ function _removeLscgScreenshotKeyFromProfiles(key) {
   return n;
 }
 
-function _removeAllLscgScreenshotsFromProfiles() {
-  let n = 0;
-  for (const key of Object.keys(LSCG_SCREENSHOTS)) n += _removeLscgScreenshotKeyFromProfiles(key);
-  return n;
-}
-
 // ── Einzelnen Screenshot aufnehmen ───────────────────
 const _pendingOsCapture      = {};  // reqId → { mk, fp }
 const _pendingProfileCapture = {};  // reqId → profileName
@@ -13762,7 +13687,8 @@ try {
 function _lockDecodeOutfit(code) {
   try {
     const t = String(code).trim();
-    let dec = LZString.decompressFromBase64(t);
+    // „-“ gibt es nur im URI-Alphabet; dort liefert der Base64-Decoder Datenmüll statt nichts
+    let dec = t.includes('-') ? null : LZString.decompressFromBase64(t);
     if (!dec) dec = LZString.decompressFromEncodedURIComponent(t);
     const arr = dec ? JSON.parse(dec) : null;
     return Array.isArray(arr) ? arr : null;
@@ -15595,20 +15521,6 @@ function _updateWheelGenBtn() {
   if (btn) btn.textContent = _wheelGenRunning ? (_wheelGenPaused ? '⏸ Pausiert – Stop' : '⏹ Stop') : '🖼 Alle erstellen';
 }
 
-// ── Alle Bilder löschen (Outfits bleiben erhalten) ────────────────────────────
-async function mbsWheelClearAllShots() {
-  const voll = _bilderVollstaendig('wheel', 'Alle Wheel-Bilder');
-  if (voll !== true && !(await voll)) return;
-  const n = Object.keys(_mbsWheelShots).length;
-  if (!n) { showStatus('Keine Wheel-Bilder vorhanden', 'info'); return; }
-  if (!confirm(n + ' Wheel-Bilder löschen?\n(Die Outfits selbst bleiben erhalten)')) return;
-  _mbsWheelShots = {};
-  if (_wheelHoch.size) { _wheelHoch.clear(); _kleinSpeichern(WHEEL_HOCH_KEY, _wheelHoch); }
-  _saveMbsWheelShots();
-  _renderMbsWheelTab();
-  showStatus('🖼️ ' + n + ' Bilder gelöscht', 'success');
-}
-
 // ── Komplette Wheel-DB als Datei exportieren / importieren (gemeinsame Bereichs-Helfer, siehe LSCG) ─────────
 function mbsWheelExportDB() {
   if (!_mbsWheelData.length && _mbsWheelLoaded) { showStatus('❌ Nichts zum Exportieren', 'error'); return; }
@@ -16440,7 +16352,7 @@ function renderOutfitScanTab() {
   });
 
   if (!members.length) {
-    body.innerHTML = '<div class="os-empty">Noch keine Outfits gespeichert.<br>Automatischer Scan beim Raum-Beitritt, oder ▶ Jetzt scannen.</div>';
+    body.innerHTML = '<div class="os-empty">Noch keine Outfits gespeichert.<br>Automatischer Scan beim Raum-Beitritt, oder „▶ Scannen“.</div>';
     return;
   }
 
@@ -16863,32 +16775,6 @@ async function deleteLscgVersion(mk, vIdx) {
   _saveLscgDB();
   renderOutfitScanTab();
   showStatus('🗑️ Version v' + vNum + ' gelöscht', 'info');
-}
-
-async function clearAllProfileScreenshots() {
-  const voll = _bilderVollstaendig('profile', 'Alle Profil-Bilder');
-  if (voll !== true && !(await voll)) return;
-  const count = Object.keys(PROFILE_SCREENSHOTS).length;
-  if (!count) { showStatus('ℹ️ Keine Profil-Bilder vorhanden', 'info'); return; }
-  if (!confirm('Alle ' + count + ' Profil-Screenshots löschen?\n\nDie Profile selbst bleiben erhalten.')) return;
-  PROFILE_SCREENSHOTS = {};
-  _saveProfileScreenshots();
-  renderProfileList();
-  showStatus('🗑️ Alle Profil-Screenshots gelöscht', 'info');
-}
-
-async function clearAllLscgScreenshots() {
-  // Auch die Profil-Bilder: die byte-gleichen Kopien dort werden mit entfernt und müssen dafür im Speicher liegen
-  const voll = _bilderVollstaendig(['lscg', 'profile'], 'Alle Bilder');
-  if (voll !== true && !(await voll)) return;
-  const count = Object.keys(LSCG_SCREENSHOTS).length;
-  if (!count) { showStatus('ℹ️ Keine Bilder vorhanden', 'info'); return; }
-  if (!confirm('Alle ' + count + ' gespeicherten Bilder löschen?\n\nDie Outfit-Codes bleiben erhalten.\n' + _LSCG_PROFIL_KOPIEN_HINWEIS)) return;
-  const n = _removeAllLscgScreenshotsFromProfiles();
-  LSCG_SCREENSHOTS = {};
-  _saveLscgScreenshots();
-  if (_activeTab === 'outfit-scan') renderOutfitScanTab();
-  showStatus('🗑️ Alle Bilder gelöscht' + (n ? ' (+' + n + ' Profil-Kopien)' : ''), 'info');
 }
 
 // ════════════════════════════════════════════════════════════════

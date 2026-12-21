@@ -172,34 +172,6 @@ describe('Umbenennen und Löschen, wenn das Bild noch nicht im Speicher liegt', 
 });
 
 describe('Alles, was ein vollständiges Archiv braucht, wartet auf die Bilder', () => {
-  it('"Alle Bilder löschen" lädt zuerst das ganze Archiv und fragt erst danach – mit der vollen Anzahl; bei "Nein" bleibt alles', async () => {
-    const vorher = await boot();
-    const pre = id('alle');
-    await vorher.idbScreenshotBatch('profile', [[pre + 'a', 'data:a'], [pre + 'b', 'data:b']], []);
-    const confirm = vi.fn(() => false);
-    const ctx = await boot({ confirm });
-    expect(evalIn(ctx, 'PROFILE_SCREENSHOTS')[pre + 'a']).toBeUndefined();     // beim Start nur die Schlüssel
-    const lauf = ctx.clearAllProfileScreenshots();
-    expect(confirm).not.toHaveBeenCalled();                                    // erst laden, dann fragen
-    expect(ctx.showStatus.mock.calls.some((c) => String(c[0]).includes('zuerst vollständig geladen'))).toBe(true);
-    await lauf;
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(Number(/Alle (\d+) Profil-Screenshots/.exec(String(confirm.mock.calls[0][0]))[1])).toBeGreaterThanOrEqual(2);
-    expect(evalIn(ctx, 'PROFILE_SCREENSHOTS')[pre + 'a']).toBe('data:a');       // "Nein": nichts gelöscht
-    expect((await ctx.idbScreenshotGetAll('profile'))[pre + 'b']).toBe('data:b');
-  });
-
-  it('"Alle Bilder löschen" bei "Ja": löscht wirklich ALLE, auch die, die noch nicht geladen waren', async () => {
-    const vorher = await boot();
-    const pre = id('weg');
-    await vorher.idbScreenshotBatch('profile', [[pre + 'a', 'data:a'], [pre + 'b', 'data:b']], []);
-    const ctx = await boot({ confirm: () => true });
-    await ctx.clearAllProfileScreenshots();
-    await ctx._saveProfileScreenshotsJetzt();
-    const rest = await ctx.idbScreenshotGetAll('profile');
-    expect(Object.keys(rest).filter((k) => k.startsWith(pre))).toEqual([]);
-  });
-
   it('Auto-Screenshot-Start und "alle fehlenden LSCG-Bilder" warten, solange nicht bekannt ist, welche Bilder es gibt', async () => {
     const ctx = await boot();
     evalIn(ctx, '_connected = true; _bildFertig.profile = false; _bildKeys.profile = null; _bildFertig.lscg = false; _bildKeys.lscg = null;');

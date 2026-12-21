@@ -81,21 +81,6 @@ const DELETE_PATHS = [
     call: (ctx) => ctx.deleteLscgVersion('123', 0),
     gone: (ctx) => evalIn(ctx, "LSCG_DB['123'].versions.length === 1 && LSCG_SCREENSHOTS['123|FP1'] === undefined"),
   },
-  {
-    name: 'clearAllProfileScreenshots',
-    call: (ctx) => ctx.clearAllProfileScreenshots(),
-    gone: (ctx) => evalIn(ctx, 'Object.keys(PROFILE_SCREENSHOTS).length === 0'),
-  },
-  {
-    name: 'clearAllLscgScreenshots',
-    call: (ctx) => ctx.clearAllLscgScreenshots(),
-    gone: (ctx) => evalIn(ctx, 'Object.keys(LSCG_SCREENSHOTS).length === 0'),
-  },
-  {
-    name: 'mbsWheelClearAllShots',
-    call: (ctx) => ctx.mbsWheelClearAllShots(),
-    gone: (ctx) => evalIn(ctx, 'Object.keys(_mbsWheelShots).length === 0'),
-  },
 ];
 
 describe('Löschen nur mit Bestätigung (STAB-09)', () => {
@@ -135,8 +120,7 @@ describe('Löschen nur mit Bestätigung (STAB-09)', () => {
     // Funktionen, die UI-erreichbare Lösch-Pfade sind — MÜSSEN confirm() aufrufen.
     const CONFIRM_REQUIRED = [
       'deleteProfile', 'removeProfileScreenshot', 'deleteOsScreenshot', 'deleteOsScreenshotKey',
-      'mbsWheelDeleteShot', 'deleteOsScreenshotFromLb', 'deleteLscgVersion', 'clearAllProfileScreenshots',
-      'clearAllLscgScreenshots', 'mbsWheelClearAllShots', 'removeProfileDuplicates',
+      'mbsWheelDeleteShot', 'deleteOsScreenshotFromLb', 'deleteLscgVersion', 'removeProfileDuplicates',
     ];
     // Bewusste Ausnahmen — kein confirm() nötig:
     const ALLOWED_WITHOUT_CONFIRM = [

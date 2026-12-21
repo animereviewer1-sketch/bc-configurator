@@ -1564,9 +1564,9 @@ function trigFeuereJetzt(tid, num, name) {
       + name + ' auslösen?\n\nDas wirkt im Spiel – Nachrichten werden gesendet, Items angelegt.\n'
       + 'Wiederholungsgrenze und Cooldown werden dabei übergangen.')) return;
   const safeId = b.id.replace(/\W/g, '_');
-  bcSend({ type:'EXEC', code:
+  const gesendet = bcSend({ type:'EXEC', code:
     `window['_BCBot_${safeId}']&&window['_BCBot_${safeId}'].feuereJetzt(${JSON.stringify(tid)},${Number(num)});` });
-  showStatus('▶ Trigger für ' + name + ' ausgelöst', 'success');
+  if (gesendet) showStatus('▶ Trigger für ' + name + ' ausgelöst', 'success');
 }
 
 const _VON_TEXT = {
@@ -1618,7 +1618,7 @@ function _probeZeige(tid, d) {
         + (a.text ? `: „${escHtml(a.text)}"` : '') + `</div>`).join('')
         || `<div style="color:var(--text3);margin-left:10px">keine Aktionen hinterlegt</div>`;
       zeilen += `<div style="color:var(--green);font-weight:600;margin-top:3px">→ Würde auslösen. Das passiert dann:</div>${akt}`
-        + `<button onclick="trigFeuereJetzt('${tid}',${pn.num},${JSON.stringify(pn.name||('#'+pn.num))})"`
+        + `<button onclick="trigFeuereJetzt('${escJsAttr(tid)}',${Number(pn.num)},'${escJsAttr(pn.name||('#'+pn.num))}')"`
         + ` style="margin-top:4px;font-size:.6875rem;padding:3px 9px;background:rgba(248,113,113,0.14);`
         + `border:1px solid rgba(248,113,113,0.4);color:#f87171;border-radius:5px;cursor:pointer"`
         + ` title="Führt den Trigger wirklich aus – das wirkt im Spiel">▶ Jetzt wirklich auslösen</button>`;

@@ -412,7 +412,7 @@ window.CurseScanner = (() => {
     }
     return {
       get: async key => { try { const db = await _open(); return await new Promise((res,rej)=>{ const r=db.transaction(STORE,'readonly').objectStore(STORE).get(key); r.onsuccess=e=>res(e.target.result??null); r.onerror=e=>rej(e.target.error); }); } catch { return null; } },
-      set: async (key, val) => { try { const db = await _open(); await new Promise((res,rej)=>{ const r=db.transaction(STORE,'readwrite').objectStore(STORE).put(val,key); r.onsuccess=()=>res(); r.onerror=e=>rej(e.target.error); }); } catch(e) { console.warn('[CS-IDB] set error:', e); } },
+      set: async (key, val) => { try { const db = await _open(); await new Promise((res,rej)=>{ const tx=db.transaction(STORE,'readwrite'); tx.objectStore(STORE).put(val,key); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); tx.onabort=()=>rej(tx.error); }); return true; } catch(e) { console.warn('[CS-IDB] set error:', e); return false; } },
     };
   })();
 
@@ -431,9 +431,10 @@ window.CurseScanner = (() => {
         const lsRaw = localStorage.getItem(key);
         if (lsRaw) {
           Object.assign(target, JSON.parse(lsRaw));
-          await _CS_IDB.set(key, target);
-          localStorage.removeItem(key);
-          console.info('[CurseScanner] Migriert aus localStorage:', key);
+          if (await _CS_IDB.set(key, target)) {
+            localStorage.removeItem(key);
+            console.info('[CurseScanner] Migriert aus localStorage:', key);
+          }
         }
       } catch(e) { console.warn('[CurseScanner] Cache-Init-Fehler:', key, e); }
     }

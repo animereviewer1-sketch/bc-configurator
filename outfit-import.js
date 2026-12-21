@@ -350,8 +350,8 @@ function oiAddManual() {
 function _oiDetectType(code) {
   // LZString base64: alphanumerisch + typische LZ-Endzeichen, kein Leerzeichen/Semikolon
   if (/^[A-Za-z0-9+/=]{20,}$/.test(code.trim())) return 'lzbase64';
-  // LZString URI-encoded: wie base64 aber mit - statt + und ohne =
-  if (/^[A-Za-z0-9\-_.~]{20,}$/.test(code.trim())) return 'lzuri';
+  // LZString URI-encoded: Alphabet A-Z a-z 0-9 + - (ohne / und =)
+  if (/^[A-Za-z0-9+\-_.~]{20,}$/.test(code.trim())) return 'lzuri';
   // Sieht nach JS-Code aus
   return 'js';
 }
@@ -369,7 +369,8 @@ function _oiBuildExecCode(code, opts) {
   // Versuche LZString.decompressFromBase64
   if ((type === 'lzbase64' || type === 'lzuri') && typeof LZString !== 'undefined') {
     let dec = null;
-    try { dec = LZString.decompressFromBase64(trimmed); } catch(e) {}
+    // „-“ gibt es nur im URI-Alphabet; dort liefert der Base64-Decoder Datenmüll statt nichts
+    if (!trimmed.includes('-')) { try { dec = LZString.decompressFromBase64(trimmed); } catch(e) {} }
     // Falls base64 scheitert, URI-Variante versuchen
     if (!dec) {
       try { dec = LZString.decompressFromEncodedURIComponent(trimmed); } catch(e) {}

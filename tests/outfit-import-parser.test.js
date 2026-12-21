@@ -48,9 +48,7 @@ describe('_oiDetectType (TEST-05)', () => {
     expect(ctx._oiDetectType('A'.repeat(19) + '$')).toBe('js');
   });
 
-  it.fails('erkennt compressToEncodedURIComponent-Ausgaben mit + und - als LZ-Code — bekannte Lücke (URI-Alphabet ist + - $, nicht - _ . ~); Fix nicht in Phase 1', () => {
-    // Dokumentierter Befund Phase 1 (Planer-Probe 2026-09-12); outfit-import.js
-    // bleibt in Phase 1 unverändert; Kandidat für Phase 2 oder Quick-Task.
+  it('erkennt compressToEncodedURIComponent-Ausgaben mit + und - als LZ-Code', () => {
     expect(ctx._oiDetectType(URI_MIXED)).not.toBe('js');
   });
 });
@@ -102,9 +100,7 @@ describe('_oiBuildExecCode (TEST-05)', () => {
     parses(out);
   });
 
-  it.fails('lzuri-Code (nur Bindestrich) wird über den URI-Decoder entpackt — bekannte Lücke (Base64-Decoder liefert truncated Garbage, URI-Decoder wird nie versucht); Fix nicht in Phase 1', () => {
-    // Dokumentierter Befund Phase 1 (Planer-Probe 2026-09-12); outfit-import.js
-    // bleibt in Phase 1 unverändert; Kandidat für Phase 2 oder Quick-Task.
+  it('lzuri-Code wird über den URI-Decoder entpackt', () => {
     expect(ctx._oiBuildExecCode(URI_DASH)).toContain('var _raw=' + JSON.stringify(ARR_URI));
   });
 });

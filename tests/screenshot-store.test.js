@@ -110,22 +110,6 @@ describe('Screenshot-Store (SPLIT-05) — ein Datensatz je Bild, Alt-Blob frozen
     expect(all.Anna2).toBe('data:a1');
   });
 
-  it('clearAllProfileScreenshots (confirm) → ein delete je Bild, Alt-Blob bleibt', async () => {
-    evalIn(ctx, "PROFILE_SCREENSHOTS.B = 'data:b'");
-    await flush(ctx, '_saveProfileScreenshots');
-    resetOps();
-    ctx.clearAllProfileScreenshots();
-    ctx.bcSpeichernJetzt();
-    await settle(80);
-    const shots = ops.filter((o) => o.store === 'screenshots');
-    const deletes = shots.filter((o) => o.op === 'delete');
-    expect(deletes).toHaveLength(2);
-    expect(deletes.map((o) => o.arg).sort()).toEqual(['profile|Anna2', 'profile|B']);
-    expect(shots.filter((o) => o.op === 'put')).toHaveLength(0);
-    expect(await ctx.idbScreenshotGetAll('profile')).toEqual({});
-    expect(await ctx.idbGet('BC_PROFILE_SCREENSHOTS_v1')).toEqual({ Alt: 'data:alt' });
-  });
-
   it('LSCG: Schlüssel mit Pipe bleibt erhalten; LSCG_DB unberührt', async () => {
     evalIn(ctx, "LSCG_SCREENSHOTS['123|FP1'] = 'data:l'");
     resetOps();
