@@ -268,8 +268,47 @@ describe('_curseSicht: was an einem Eintrag in der Liste zu sehen ist', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
+describe('Speichern nach einem Scan: sofort nur bei geändertem Inhalt', () => {
+  const spaeter = (t) => t.uhr.offen().filter((x) => x.ms === 5 * 60 * 1000).length;
+
+  it('mehrere Scans mit nur neuen Uhrzeiten sammeln sich zu einem einzigen späten Speichern', () => {
+    const t = bootDelta();
+    t.ctx._handleCurseData(delta({ [DK]: eintrag({ ZuletztGesehen: 't2' }) }));
+    t.ctx._handleCurseData(delta({ [DK]: eintrag({ ZuletztGesehen: 't3' }) }));
+    expect(speichernGeplant(t)).toBe(false);
+    expect(spaeter(t)).toBe(1);
+  });
+
+  it('ein leeres Delta speichert gar nicht', () => {
+    const t = bootDelta();
+    t.ctx._handleCurseData(delta({}));
+    expect(speichernGeplant(t)).toBe(false);
+    expect(spaeter(t)).toBe(0);
+  });
+
+  it.each([
+    ['neuer Eintrag', { '5:Seil:Seil': eintrag({ ItemName: 'Seil', CraftName: 'Seil' }) }],
+    ['geändertes Craft (auch Unsichtbares)', { [DK]: eintrag({ Craft: { Lock: 'neu' } }) }],
+    ['Curse entfernt oder gesetzt', { [DK]: eintrag({ IstCursed: true }) }],
+  ])('%s → wird wie bisher gleich gespeichert', (_name, d) => {
+    const t = bootDelta();
+    t.ctx._handleCurseData(delta(d));
+    expect(speichernGeplant(t)).toBe(true);
+  });
+
+  it('LSCG-Cache: nur neue Uhrzeit zählt nicht, neuer Inhalt schon', () => {
+    const t = bootDelta();
+    evalIn(t.ctx, "CURSE_CACHE_LSCG = { '5:a': { Name: 'a', _cachedAt: '1' } };");
+    t.ctx._handleCurseData(delta({}, { lscgCache: { '5:a': { Name: 'a', _cachedAt: '2' } } }));
+    expect(speichernGeplant(t)).toBe(false);
+    t.ctx._handleCurseData(delta({}, { lscgCache: { '5:a': { Name: 'b', _cachedAt: '3' } } }));
+    expect(speichernGeplant(t)).toBe(true);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
 describe('_handleCurseData (Delta): a) nur Zeitstempel → kein Neuzeichnen, Daten werden trotzdem übernommen', () => {
-  it('nicht gecursed, Besitzer im Raum: kein Neuzeichnen, Meta-Zeile wird mit dem gesehenen Besitzer nachgezogen, Speichern läuft', () => {
+  it('nicht gecursed, Besitzer im Raum: kein Neuzeichnen, Meta-Zeile wird mit dem gesehenen Besitzer nachgezogen, gespeichert wird erst später', () => {
     const t = bootDelta();
     const neu = eintrag({ ZuletztGesehen: 't2' });
     t.ctx._handleCurseData(delta({ [DK]: neu }));
@@ -278,12 +317,12 @@ describe('_handleCurseData (Delta): a) nur Zeitstempel → kein Neuzeichnen, Dat
     expect(t.spur().stats).toEqual(['klein']);   // Delta ohne neue/geänderte Crafts: nur die kleinen Zähler
     expect(t.spur().slot).toBe(0);
     expect(renderGeplant(t)).toBe(false);
-    expect(speichernGeplant(t)).toBe(true);
+    expect(speichernGeplant(t)).toBe(false);      // nur Uhrzeiten: kein sofortiges Schreiben der ganzen Datenbank
     expect(lies(t.ctx, '_curseBehalten')).toBe(false);
 
     t.uhr.ablaufen();
     expect(t.spur().render).toEqual([]);          // weder direkt noch entprellt
-    expect(t.spur().save).toBe(1);                // _debouncedSaveCurseDB → _saveCurseDB
+    expect(t.spur().save).toBe(1);                // die gesammelten Uhrzeiten (nach 5 Minuten)
     expect(t.db()[DK]).toBe(neu);                 // der neue Eintrag steckt in CURSE_DB (nicht der alte)
     expect(t.db()[DK].ZuletztGesehen).toBe('t2');
   });
@@ -586,15 +625,52 @@ describe('_handleCurseData (Delta): e) höchstens einmal pro Minute neu zeichnen
   });
 });
 
+describe('Verbinden ohne Hin-und-Her der ganzen Datenbank', () => {
+  const sende = (t) => { evalIn(t.ctx, '__gesendet = []; bcSend = (m) => { __gesendet.push(m); return true; }; _connected = true; _curseDBLaedt = false;'); return () => t.ctx.__gesendet; };
+
+  it('mit eigenem Bestand wird nur das Delta verlangt', () => {
+    const t = bootDelta(); const g = sende(t);
+    t.ctx._sendCurseScanRequest(true);
+    expect(g()[0].full).toBe(false);
+  });
+
+  it('ohne eigenen Bestand oder auf Wunsch wird alles geholt', () => {
+    const leer = bootDelta({}); const a = sende(leer);
+    leer.ctx._sendCurseScanRequest(true);
+    expect(a()[0].full).toBe(true);
+    const t = bootDelta(); const b = sende(t);
+    evalIn(t.ctx, 'curseScan = () => _sendCurseScanRequest(false);');
+    t.ctx.curseAllesHolen();
+    expect(b()[0].full).toBe(true);
+  });
+
+  it('solange der eigene Bestand noch gelesen wird, geht kein Scan raus – danach schon', () => {
+    const t = bootDelta(); const g = sende(t);
+    evalIn(t.ctx, '_curseDBLaedt = true;');
+    t.ctx._sendCurseScanRequest(true);
+    expect(g()).toEqual([]);
+    evalIn(t.ctx, '_curseDBLaedt = false;');
+    t.uhr.ablaufen();
+    expect(g().map((m) => m.type)).toEqual(['SCAN_CURSES']);
+  });
+
+  it('die Curse-Datenbank wird nicht mehr ins Spiel geschoben, nur der LSCG-Cache', () => {
+    const t = bootDelta(); const g = sende(t);
+    evalIn(t.ctx, "CURSE_CACHE_LSCG = { '5:a': { Name: 'a' } };");
+    t.ctx._pushLscgCacheToBC();
+    expect(g().map((m) => m.type)).toEqual(['LOAD_LSCG_CACHE']);
+  });
+});
+
 describe('_handleCurseData (Vollabgleich): zeichnet sofort und lässt lokale Einträge stehen', () => {
-  it('Vollabgleich: Statistik, Slot-Liste und renderCurseTab SOFORT (nicht entprellt); _curseFullReceived gesetzt', () => {
+  it('Vollabgleich: Statistik, Slot-Liste und renderCurseTab SOFORT (nicht entprellt); der Wunsch nach allem ist damit erfüllt', () => {
     const t = bootDelta({});
-    expect(lies(t.ctx, '_curseFullReceived')).toBe(false);
+    evalIn(t.ctx, '_curseVollHolen = true;');
     t.ctx._handleCurseData({ database: { [DK]: eintrag() }, lscgTable: {}, lscgCache: {}, roomMembers: [5], room: 'Raum A', _auto: true });
     expect(t.spur().render).toEqual([false]);    // synchron, ohne Timer
     expect(t.spur().stats).toEqual(['voll']);
     expect(t.spur().slot).toBe(1);
-    expect(lies(t.ctx, '_curseFullReceived')).toBe(true);
+    expect(lies(t.ctx, '_curseVollHolen')).toBe(false);
     expect(t.uhr.offen().some((x) => x.ms === 220)).toBe(false);
     t.uhr.ablaufen();
     expect(t.spur().save).toBe(1);

@@ -6222,12 +6222,23 @@ function toggleCurseFavourite(dbKey, cellEl) {
 
 
 // ── Scan ─────────────────────────────────────────────
-// Delta-Protokoll: Erster Scan nach Connect/Reload fordert die volle DB an
-// (full:true), danach schickt BC nur noch die im Scan geänderten Einträge.
-let _curseFullReceived = false;
+// Delta-Protokoll: BC schickt nur die im Scan erfassten Einträge (Personen im Raum). Die volle Spiel-Datenbank wird NICHT mehr
+// beim Verbinden geholt (und auch nicht mehr hineingeschoben) – bei großen Beständen standen Spiel und Tool dadurch viele Sekunden.
+// Voll nur, wenn das Tool selbst noch nichts hat, oder über ⋯ Mehr → „Alles aus dem Spiel holen“.
+let _curseVollHolen = false;
+let _curseDBLaedt = false;   // solange der eigene Bestand gelesen wird, wird nicht gescannt (sonst träfe das Ergebnis auf eine leere Liste)
+function _curseDBIstLeer() { for (const k in CURSE_DB) return false; return true; }
 
 function _sendCurseScanRequest(auto) {
-  return bcSend({ type: 'SCAN_CURSES', _auto: auto === true, full: !_curseFullReceived }, auto === true);
+  if (_curseDBLaedt) { setTimeout(() => _sendCurseScanRequest(auto), 500); return true; }
+  return bcSend({ type: 'SCAN_CURSES', _auto: auto === true, full: _curseVollHolen || _curseDBIstLeer() }, auto === true);
+}
+
+function curseAllesHolen() {
+  if (!_connected) { showStatus('❌ Nicht verbunden', 'error'); return; }
+  _curseVollHolen = true;
+  showStatus('⏳ Hole alle Einträge aus dem Spiel – das kann einige Sekunden hängen', 'info');
+  curseScan();
 }
 
 function curseScan() {
@@ -6258,7 +6269,24 @@ function _lscgNameNachtragen(besitzer) {
   if (typeof _saveLscgDB === 'function') _saveLscgDB();
 }
 
+// Nach einem Scan wird die (große) Datenbank nur sofort geschrieben, wenn sich am INHALT etwas geändert hat. Hat BC nur die
+// Uhrzeiten erneuert ("zuletzt gesehen/gescannt"), werden sie gesammelt: spätestens nach 5 Minuten oder wenn das Fenster verdeckt wird.
+const CURSE_ZEITEN_MS = 5 * 60 * 1000;
+let _curseZeitenTimer = null;
+function _curseInhalt(o) {
+  return JSON.stringify(o, (k, v) => (k === 'ZuletztGesehen' || k === 'ZuletztGescannt' || k === '_cachedAt') ? undefined : v);
+}
+function _curseZeitenVormerken() {
+  if (_curseZeitenTimer === null) _curseZeitenTimer = setTimeout(() => { _curseZeitenTimer = null; _saveCurseDB(); }, CURSE_ZEITEN_MS);
+}
+try {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && _curseZeitenTimer !== null) _saveCurseDB();
+  });
+} catch (e) {}
+
 function _saveCurseDB() {
+  if (_curseZeitenTimer !== null) { clearTimeout(_curseZeitenTimer); _curseZeitenTimer = null; }
   idbSet('BC_CURSE_DB_v1', {database:CURSE_DB,lscgTable:CURSE_LSCG,lscgCache:CURSE_CACHE_LSCG,favourites:[...CURSE_FAVOURITES],outfitFlags:CURSE_OUTFIT_FLAGS});
   if (typeof _autoSync === 'function') _autoSync();
 }
@@ -6278,6 +6306,7 @@ function _handleCurseData(data) {
   let _addedKeys = [];
   // Delta-Scan: hat sich etwas geändert, das in der Liste zu SEHEN ist? (nur Zeitstempel = nein → die Liste bleibt, wie sie ist)
   let _sichtbarGeaendert = false, _gruppeGeaendert = false, _cursedGeaendert = false, _seenOwnersListe = [];
+  let _inhaltGeaendert = false;   // mehr als nur Uhrzeiten? → sofort speichern
 
   if (isDelta) {
     // ── Delta-Merge: nur geänderte Einträge ersetzen, Rest bleibt unberührt ──
@@ -6292,22 +6321,27 @@ function _handleCurseData(data) {
         else if (alt?.ZuletztGescannt) entry.ZuletztGescannt = alt.ZuletztGescannt;
       }
       CURSE_DB[k] = entry;
+      if (!_inhaltGeaendert && (!alt || _curseInhalt(alt) !== _curseInhalt(entry))) _inhaltGeaendert = true;
       if (!alt || _curseSicht(alt) !== _curseSicht(entry)) _sichtbarGeaendert = true;
       if (!alt || alt.Gruppe !== entry.Gruppe) _gruppeGeaendert = true;
       if (!alt || !!alt.IstCursed !== !!entry.IstCursed) _cursedGeaendert = true;
       _lscgNameNachtragen(entry.Besitzer);
     }
     // lscgTable/lscgCache sind klein – BC sendet sie weiterhin vollständig
-    if (data.lscgTable) CURSE_LSCG       = data.lscgTable;
-    if (data.lscgCache) CURSE_CACHE_LSCG = data.lscgCache;
+    if (data.lscgTable) {
+      if (!_inhaltGeaendert && _curseInhalt(CURSE_LSCG) !== _curseInhalt(data.lscgTable)) _inhaltGeaendert = true;
+      CURSE_LSCG = data.lscgTable;
+    }
+    if (data.lscgCache) {
+      if (!_inhaltGeaendert && _curseInhalt(CURSE_CACHE_LSCG) !== _curseInhalt(data.lscgCache)) _inhaltGeaendert = true;
+      CURSE_CACHE_LSCG = data.lscgCache;
+    }
   } else {
     // ── Full-Sync (erster Scan nach Connect/Reload) ──
     // Je Schluessel gewinnt die BC-Sicht (sie ist aktueller, etwa wenn ein Curse
     // entfernt wurde), aber Eintraege, die es nur lokal gibt, bleiben stehen.
     // Frueher wurde hier komplett ersetzt – kannte BC den ueber Monate
-    // gewachsenen Bestand nicht, war er damit weg. _pushCurseDBToBC() sorgt
-    // dafuer, dass BC ihn kennt; dies hier ist die zweite Sicherung fuer den
-    // Fall, dass der Push nicht durchkam.
+    // gewachsenen Bestand nicht, war er damit weg.
     // ZuletztGescannt-Timestamps aus dem alten CURSE_DB retten.
     const _prevTs = {};
     const _prevKeys = new Set(Object.keys(CURSE_DB));
@@ -6319,7 +6353,7 @@ function _handleCurseData(data) {
     CURSE_DB         = Object.assign({}, CURSE_DB, data.database ?? {});
     CURSE_LSCG       = data.lscgTable   ?? {};   // reine BC-Ableitung, wird nirgends gelesen
     CURSE_CACHE_LSCG = Object.assign({}, CURSE_CACHE_LSCG, data.lscgCache ?? {});
-    _curseFullReceived = true;
+    _curseVollHolen = false;
 
     // Timestamps setzen: nur cursed Items, nur einmal über CURSE_DB iterieren (O(n))
     for (const k in CURSE_DB) {
@@ -6391,9 +6425,10 @@ function _handleCurseData(data) {
   if (!isAuto || _finalAdded || _finalUpdated) {
     showStatus(statusText, _finalAdded + _finalUpdated > 0 ? 'success' : 'info');
   }
-  // Debounced: strukturiertes Klonen der ~27k Einträge für IDB ist teuer;
-  // bei schnell aufeinanderfolgenden Scans nur einmal speichern.
-  _debouncedSaveCurseDB();
+  // Die ganze Datenbank zu schreiben kostet bei großen Beständen spürbar Zeit: sofort (entprellt) nur beim ersten Scan nach dem
+  // Verbinden und bei geändertem Inhalt, reine Uhrzeiten später.
+  if (!isDelta || _inhaltGeaendert) _debouncedSaveCurseDB();
+  else if (Object.keys(data.delta).length) _curseZeitenVormerken();
 }
 
 
@@ -8328,20 +8363,17 @@ function curseClear() {
         else console.warn('[IDB] Migration verschoben, localStorage bleibt:', key);
       }
     }
+    _curseDBLaedt = true;
     const d = await idbGet('BC_CURSE_DB_v1');
     _ladeMarke('Curse-DB gelesen');
     if (d) {
-      // Guard: if BC already sent live CURSE_DATA before IDB resolved, don't overwrite it
-      if (!_curseDBFresh) {
-        // Ergaenzend, nicht ersetzend – falls doch schon etwas im Speicher steht
-        CURSE_DB         = Object.assign({}, d.database  ?? {}, CURSE_DB);
-        CURSE_LSCG       = Object.assign({}, d.lscgTable ?? {}, CURSE_LSCG);
-        CURSE_CACHE_LSCG = Object.assign({}, d.lscgCache ?? {}, CURSE_CACHE_LSCG);
-        _updateCurseStats();
-        console.log('[BCK-Popup] Curse DB geladen: ' + Object.keys(CURSE_DB).length + ' Crafts, ' + Object.keys(CURSE_OUTFIT_FLAGS).length + ' Outfit-Flags');
-      } else {
-        console.log('[BCK-Popup] Curse IDB übersprungen – Live-Daten von BC bereits vorhanden');
-      }
+      // Immer ergänzend: Gespeichertes füllt auf, was schon (frisch aus dem Spiel) im Speicher steht, bleibt. Nie überspringen –
+      // sonst würde beim nächsten Speichern nur der kleine Live-Ausschnitt den ganzen Bestand ersetzen.
+      CURSE_DB         = Object.assign({}, d.database  ?? {}, CURSE_DB);
+      CURSE_LSCG       = Object.assign({}, d.lscgTable ?? {}, CURSE_LSCG);
+      CURSE_CACHE_LSCG = Object.assign({}, d.lscgCache ?? {}, CURSE_CACHE_LSCG);
+      _updateCurseStats();
+      console.log('[BCK-Popup] Curse DB geladen: ' + Object.keys(CURSE_DB).length + ' Crafts, ' + Object.keys(CURSE_OUTFIT_FLAGS).length + ' Outfit-Flags');
       // Always restore favourites + outfitFlags from IDB (they merge, don't overwrite)
       if (d.favourites)   d.favourites.forEach(k => CURSE_FAVOURITES.add(k));
       if (d.outfitFlags && typeof d.outfitFlags === 'object') Object.assign(CURSE_OUTFIT_FLAGS, d.outfitFlags);
@@ -8362,11 +8394,10 @@ function curseClear() {
     // nach einem Neustart wäre sie leer (und ein Start-Slot aus den Einstellungen wirkungslos).
     // (Die Liste selbst nur zeichnen, wenn der Tab gerade offen ist; sonst baut ihn switchTab beim Öffnen auf – nicht schon beim Start im versteckten Tab.)
     if (document.getElementById('curseBody') && Object.keys(CURSE_DB).length) { _populateSlotFilter(); if (_activeTab === 'curse') renderCurseTab(); }
-    // War die Verbindung schneller als dieses Laden, ging der Push beim PONG
-    // mit leerer CURSE_DB raus – jetzt nachholen, bevor der erste Full-Sync
-    // den Bestand durch die kleinere BC-Sicht ersetzt.
-    if (_pushCurseDBToBC()) console.info('[BCK-Popup] Curse-DB nach IDB-Load nachgereicht');
+    // War die Verbindung schneller als dieses Laden, ging der LSCG-Cache beim PONG leer raus – jetzt nachholen
+    _pushLscgCacheToBC();
   } catch(e) { console.warn('[BCK-Popup] Curse IDB load error:', e); }
+  finally { _curseDBLaedt = false; }
 })();
 
 // ── Bridge-Konsumenten: APP, bcSend, onBridgeMessage, _connected/_bcOrigin usw. liefert bridge.js (SPLIT-02/03) ──
@@ -9170,30 +9201,11 @@ async function exportInfoKopieren() {
 }
 
 
-/* Den lokalen Curse-Bestand in den Loader schieben.
-
-   Wichtig fuer mehr als nur "Wear nach Browserwechsel": ein Full-Sync ersetzt
-   CURSE_DB spaeter komplett durch das, was BC zurueckschickt. Was BC nicht
-   kennt, faellt dabei weg. Der Bestand MUSS also drueben liegen, bevor der
-   erste vollstaendige Scan laeuft.
-
-   Darum wird das hier an zwei Stellen aufgerufen: beim PONG und noch einmal,
-   sobald die IndexedDB fertig geladen hat. Beides ist noetig, weil beides um
-   die Wette laeuft – ist der PONG zuerst da (der Regelfall, ein
-   postMessage-Umlauf ist schneller als das Lesen einer grossen IDB), war
-   CURSE_DB beim Push noch leer und der ueber Monate gewachsene Craft-Bestand
-   waere beim ersten Full-Sync verschwunden. Ein doppelter Push schadet nicht:
-   CurseScanner.loadDatabase fuegt nur zusammen. */
-function _pushCurseDBToBC() {
-  if (!_connected) return false;
-  let leer = true;
-  for (const k in CURSE_DB) { leer = false; break; }
-  if (leer) return false;
-  bcSend({ type: 'LOAD_CURSE_DB', database: CURSE_DB }, true);
-  // Nur der LSCG-Cache geht separat – Craft-Eintraege stecken schon in CURSE_DB
-  if (Object.keys(CURSE_CACHE_LSCG).length > 0) {
-    bcSend({ type: 'LOAD_LSCG_CACHE', cache: CURSE_CACHE_LSCG }, true);
-  }
+/* Nur der (kleine) LSCG-Cache geht beim Verbinden ins Spiel. Die Curse-Datenbank selbst wird nicht mehr hinübergeschoben:
+   zum Anziehen schickt das Tool den einzelnen Eintrag mit (WEAR_CURSE/injectEntry). */
+function _pushLscgCacheToBC() {
+  if (!_connected || Object.keys(CURSE_CACHE_LSCG).length === 0) return false;
+  bcSend({ type: 'LOAD_LSCG_CACHE', cache: CURSE_CACHE_LSCG }, true);
   return true;
 }
 
@@ -9202,15 +9214,11 @@ onBridgeMessage('PONG', function(ev) {
       console.log('[BCK-Popup] PONG \u2705 Verbunden!');
       if (!_connected) {
         _connected = true;
-        // Nach (Re-)Connect einmal Full-Sync anfordern: Der BC-Tab kann neu
-        // geladen worden sein und hat dann andere/mehr Eintr\u00e4ge (craftCache aus IDB).
-        _curseFullReceived = false;
         if (_pingInterval) { clearInterval(_pingInterval); _pingInterval = null; }
         document.getElementById('connStatus').textContent = 'Verbunden';
         document.getElementById('connStatus').dataset.conn = 'on';
         document.getElementById('connectHint')?.classList.add('hidden');
-        // Curse-DB an Loader pushen → Wear nach Browserwechsel/Neustart möglich
-        _pushCurseDBToBC();
+        _pushLscgCacheToBC();
         // Sende-Bremse (Limit der BC-Sendewarteschlange) nach jedem Verbinden neu setzen – BC kann neu geladen worden sein
         try { sendeBremseAnwenden(); } catch (e) {}
         // Dauer-Emote erst setzen, wenn PLAYER_DATA den Spieler bestätigt hat (siehe dort)

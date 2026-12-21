@@ -3338,6 +3338,7 @@ document.write('<scr'+'ipt src="speicher.js?_='+_cbv+'"><\/scr'+'ipt>');
     <details class="mehr-menu" id="curseMehr">
       <summary class="btn btn-neutral" title="Selten gebraucht: Auto-Mark, Outfit-Tags leeren, Leeren">⋯ Mehr</summary>
       <div class="mehr-liste" onclick="document.getElementById('curseMehr').open=false">
+        <button class="btn btn-neutral" onclick="curseAllesHolen()" title="Holt die komplette im Spiel gespeicherte Curse-Datenbank und ergänzt damit die Liste. Nur nötig, wenn hier etwas fehlt – dauert einige Sekunden.">📥 Alles aus dem Spiel holen</button>
         <button class="btn btn-neutral" onclick="curseAutoMarkOutfit()" title="Kommentare mit 'outfit' automatisch als Outfit markieren">📝 Auto-Mark</button>
         <button class="btn btn-danger" onclick="clearAllOutfitFlags()" title="Alle Outfit-Tags von allen Items entfernen – zum Neu-Anfangen">🗑️ Outfit-Tags leeren</button>
         <button class="btn btn-danger" onclick="curseClear()" title="Alle gespeicherten Einträge löschen">🗑️ Leeren</button>
