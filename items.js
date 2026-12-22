@@ -6224,14 +6224,14 @@ function toggleCurseFavourite(dbKey, cellEl) {
 // ── Scan ─────────────────────────────────────────────
 // Delta-Protokoll: BC schickt nur die im Scan erfassten Einträge (Personen im Raum). Die volle Spiel-Datenbank wird NICHT mehr
 // beim Verbinden geholt (und auch nicht mehr hineingeschoben) – bei großen Beständen standen Spiel und Tool dadurch viele Sekunden.
-// Voll nur, wenn das Tool selbst noch nichts hat, oder über ⋯ Mehr → „Alles aus dem Spiel holen“.
+// Voll nur, wenn beim Start noch nichts gespeichert war (einmal entschieden – „Leeren“ löst das nicht aus), oder über ⋯ Mehr → „Alles aus dem Spiel holen“.
 let _curseVollHolen = false;
 let _curseDBLaedt = false;   // solange der eigene Bestand gelesen wird, wird nicht gescannt (sonst träfe das Ergebnis auf eine leere Liste)
 function _curseDBIstLeer() { for (const k in CURSE_DB) return false; return true; }
 
 function _sendCurseScanRequest(auto) {
   if (_curseDBLaedt) { setTimeout(() => _sendCurseScanRequest(auto), 500); return true; }
-  return bcSend({ type: 'SCAN_CURSES', _auto: auto === true, full: _curseVollHolen || _curseDBIstLeer() }, auto === true);
+  return bcSend({ type: 'SCAN_CURSES', _auto: auto === true, full: _curseVollHolen }, auto === true);
 }
 
 function curseAllesHolen() {
@@ -6333,8 +6333,9 @@ function _handleCurseData(data) {
       CURSE_LSCG = data.lscgTable;
     }
     if (data.lscgCache) {
-      if (!_inhaltGeaendert && _curseInhalt(CURSE_CACHE_LSCG) !== _curseInhalt(data.lscgCache)) _inhaltGeaendert = true;
-      CURSE_CACHE_LSCG = data.lscgCache;
+      const zusammen = Object.assign({}, CURSE_CACHE_LSCG, data.lscgCache);   // ergänzend: Gespeichertes bleibt
+      if (!_inhaltGeaendert && _curseInhalt(CURSE_CACHE_LSCG) !== _curseInhalt(zusammen)) _inhaltGeaendert = true;
+      CURSE_CACHE_LSCG = zusammen;
     }
   } else {
     // ── Full-Sync (erster Scan nach Connect/Reload) ──
@@ -8343,6 +8344,7 @@ function curseClear() {
   CURSE_DB         = {};
   CURSE_LSCG       = {};
   CURSE_CACHE_LSCG = {};
+  _curseVollHolen  = false;   // Geleertes nicht sofort wieder aus dem Spiel zurückholen
   _saveCurseDB();
   CURSE_NEU_WEG.clear();   // ein frischer Bestand beginnt wieder mit „Neu“
   idbSet(CURSE_NEU_WEG_KEY, []);
@@ -8394,6 +8396,7 @@ function curseClear() {
     // nach einem Neustart wäre sie leer (und ein Start-Slot aus den Einstellungen wirkungslos).
     // (Die Liste selbst nur zeichnen, wenn der Tab gerade offen ist; sonst baut ihn switchTab beim Öffnen auf – nicht schon beim Start im versteckten Tab.)
     if (document.getElementById('curseBody') && Object.keys(CURSE_DB).length) { _populateSlotFilter(); if (_activeTab === 'curse') renderCurseTab(); }
+    if (_curseDBIstLeer()) _curseVollHolen = true;   // neuer Browser / noch nie gespeichert: einmal alles aus dem Spiel holen
     // War die Verbindung schneller als dieses Laden, ging der LSCG-Cache beim PONG leer raus – jetzt nachholen
     _pushLscgCacheToBC();
   } catch(e) { console.warn('[BCK-Popup] Curse IDB load error:', e); }

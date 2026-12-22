@@ -634,10 +634,16 @@ describe('Verbinden ohne Hin-und-Her der ganzen Datenbank', () => {
     expect(g()[0].full).toBe(false);
   });
 
-  it('ohne eigenen Bestand oder auf Wunsch wird alles geholt', () => {
-    const leer = bootDelta({}); const a = sende(leer);
-    leer.ctx._sendCurseScanRequest(true);
-    expect(a()[0].full).toBe(true);
+  it('nach „Leeren“ holt der nächste Scan NICHT alles zurück', () => {
+    const t = bootDelta(); const g = sende(t);
+    t.ctx.confirm = () => true;
+    evalIn(t.ctx, '_curseVollHolen = true; idbSet = () => {};');
+    t.ctx.curseClear();
+    t.ctx._sendCurseScanRequest(true);
+    expect(g()[0].full).toBe(false);
+  });
+
+  it('auf Wunsch wird alles geholt', () => {
     const t = bootDelta(); const b = sende(t);
     evalIn(t.ctx, 'curseScan = () => _sendCurseScanRequest(false);');
     t.ctx.curseAllesHolen();

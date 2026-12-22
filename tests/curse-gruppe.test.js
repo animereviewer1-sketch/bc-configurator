@@ -111,3 +111,29 @@ describe('Tool: Gruppe nachschlagen', () => {
     expect(evalIn(ctx, '_curseEntryToProfileItem(__e).group')).toBe('ClothAccessory');
   });
 });
+
+describe('Craft-Cache im Spiel: nur bei geändertem Inhalt schreiben', () => {
+  const craft = (extra = {}) => [{ MemberNumber: 5, Name: 'Mia', Appearance: [], Crafting: [{ Item: 'Seil', Name: 'Band', Description: '', Color: '#fff', Property: 'Normal', Private: false, ...extra }] }];
+
+  it('gleiche Crafts erneut gescannt: nichts wird geschrieben; geänderte oder neue schon', () => {
+    const sb = makeLoaderSandbox({ withBcModSdk: false, withModGlobals: false });
+    const zeiten = [];
+    sb.ctx.setTimeout = (fn, ms) => { zeiten.push(ms); return zeiten.length; };
+    const geplant = () => { const n = zeiten.filter((ms) => ms === 2000).length; zeiten.length = 0; return n; };
+    // Der Schreib-Timer bleibt gesetzt (läuft hier nie ab) – deshalb je Fall ein frischer Scanner-Stand
+    sb.ctx.ChatRoomCharacter = craft();
+    sb.ctx.CurseScanner.scan();
+    expect(geplant()).toBe(1);
+    const zweiter = makeLoaderSandbox({ withBcModSdk: false, withModGlobals: false });
+    zweiter.ctx.setTimeout = sb.ctx.setTimeout;
+    Object.assign(zweiter.ctx.CurseScanner.craftCache, JSON.parse(JSON.stringify(sb.ctx.CurseScanner.craftCache)));
+    zeiten.length = 0;
+    zweiter.ctx.ChatRoomCharacter = craft();
+    zweiter.ctx.CurseScanner.scan();
+    expect(geplant()).toBe(0);
+    zweiter.ctx.ChatRoomCharacter = craft({ Color: '#000' });
+    zweiter.ctx.CurseScanner.scan();
+    expect(geplant()).toBe(1);
+    expect(zweiter.ctx.CurseScanner.craftCache['5:Seil:Band'].Farbe).toBe('#000');
+  });
+});

@@ -94,6 +94,29 @@ describe('Ladesperre: nach Lesefehler wird der Bestand nicht überschrieben', ()
   });
 });
 
+describe('Curse-DB: Live-Daten vor Ende des Ladens ersetzen den gespeicherten Bestand nicht', () => {
+  const bis = async (ctx, ausdruck) => { for (let i = 0; i < 200 && !evalIn(ctx, ausdruck); i++) await tick(); };
+
+  it('Gespeichertes A und ein vorher eingetroffenes B sind danach beide da', async () => {
+    const vor = loadScript(['items.js']);
+    await vor.idbSet('BC_CURSE_DB_v1', { database: { '1:a:A': { ItemName: 'a', CraftName: 'A' } } });
+    const ctx = loadScript(['items.js']);
+    evalIn(ctx, "CURSE_DB['2:b:B'] = { ItemName: 'b', CraftName: 'B' }; _curseDBFresh = true;");
+    await bis(ctx, "'1:a:A' in CURSE_DB");
+    expect(evalIn(ctx, 'Object.keys(CURSE_DB).sort().join()')).toBe('1:a:A,2:b:B');
+    expect(evalIn(ctx, '_curseVollHolen')).toBe(false);
+    await vor.idbSet('BC_CURSE_DB_v1', null);
+  });
+
+  it('war nichts gespeichert, wird einmal alles aus dem Spiel verlangt', async () => {
+    const vor = loadScript(['items.js']);
+    await vor.idbSet('BC_CURSE_DB_v1', null);
+    const ctx = loadScript(['items.js']);
+    await bis(ctx, '_curseVollHolen');
+    expect(evalIn(ctx, '_curseVollHolen')).toBe(true);
+  });
+});
+
 describe('Löschen fragt vorher nach', () => {
   let ctx;
   let antwort = false;

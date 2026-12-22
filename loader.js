@@ -450,6 +450,10 @@ window.CurseScanner = (() => {
     }, 2000);
   }
 
+  // Der Craft-Cache kann sehr groß sein, und ihn zu schreiben lässt das Spiel hängen. Darum nur, wenn sich am INHALT eines
+  // Crafts etwas geändert hat – nicht schon, weil ein Scan die Uhrzeit erneuert hat.
+  const _craftInhalt = (e) => JSON.stringify(e, (k, v) => (k === 'ZuletztGesehen' || k === 'ZuletztGescannt' || k === '_injected' || k === '_fromCache' || k === '_cachedAt') ? undefined : v);
+
   let _craftPersistTimer = null;
   function _persistCraftCache() {
     if (_craftPersistTimer) return;
@@ -604,6 +608,7 @@ window.CurseScanner = (() => {
     _snapshotAllLSCG(Player);
     const spieler = raumChars;
     let neuDB = 0, aktualisiert = 0, neuLSCG = 0;
+    let craftCacheGeaendert = false;
     // Delta-Tracking: nur in DIESEM Scan geschriebene Einträge (Crafts der
     // anwesenden Spieler) – Grundlage für die Delta-Übertragung ans Popup.
     const changed = {};
@@ -655,9 +660,9 @@ window.CurseScanner = (() => {
         if (istNeu) neuDB++; else aktualisiert++;
         database[key] = eintrag;
         changed[key]  = eintrag;
-        // Persistenter Craft-Cache: immer aktualisieren wenn live-Daten vorhanden
+        // Persistenter Craft-Cache: im Speicher immer aktuell, auf die Platte nur bei geändertem Inhalt (s. _craftInhalt)
+        if (!craftCacheGeaendert && (!craftCache[key] || _craftInhalt(craftCache[key]) !== _craftInhalt(eintrag))) craftCacheGeaendert = true;
         craftCache[key] = eintrag;
-        _persistCraftCache();
         if (lscg !== null) {
           const lscgKey = C.MemberNumber + ':' + craft.Name;
           if (!lscgTable[lscgKey]) neuLSCG++;
@@ -671,6 +676,7 @@ window.CurseScanner = (() => {
         }
       });
     });
+    if (craftCacheGeaendert) _persistCraftCache();
     return { database, lscgTable, lscgCache, neuDB, aktualisiert, neuLSCG, changed };
   }
 
