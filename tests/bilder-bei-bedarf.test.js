@@ -120,7 +120,8 @@ describe('Ein Bild, das nur noch nicht geladen ist, wird nie ersetzt', () => {
     const text = J({ type: 'BCU_WHEEL_DB', data: [], shots: { [alt]: 'data:aus-der-datei', [neu]: 'data:neu' } });
     await eingabe.input.onchange({ target: { files: [{ size: text.length, text: async () => text }] } });
     expect(imSpeicher(ctx, '_mbsWheelShots', alt)).toBeUndefined();
-    expect(imSpeicher(ctx, '_mbsWheelShots', neu)).toBe('data:neu');
+    expect(imSpeicher(ctx, '_mbsWheelShots', neu)).toBeUndefined();   // gespeichert und wieder freigegeben
+    expect(evalIn(ctx, `_hatBild('wheel', '${neu}')`)).toBe(true);
     await ctx._saveMbsWheelShotsJetzt();
     expect(await dbBild(ctx, 'wheel', alt)).toBe('data:in-der-db');
     expect(await dbBild(ctx, 'wheel', neu)).toBe('data:neu');

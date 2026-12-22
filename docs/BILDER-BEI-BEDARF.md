@@ -43,5 +43,6 @@ lädt wie im Tool; ohne den Schalter gilt das Archiv in Tests als vollständig g
 ## Noch offen
 
 - Wer viel durch die Listen scrollt, lädt nach und nach wieder viele Bilder (kein Höchstwert für den Zwischenspeicher).
-- Die tägliche Auto-Sicherung und die Sicherung von Hand laden das ganze Archiv kurz (Spitze wie früher, aber nur dann). Ein Streamen direkt aus der Datenbank würde auch die Spitze beseitigen.
+- Die tägliche Auto-Sicherung und „Screenshots exportieren“ laden das ganze Archiv kurz (Spitze wie früher, aber nur dann). Das Gesamt-Backup
+  liest dagegen häppchenweise direkt aus der Datenbank (`_backupBilderStrom`), und beim Einspielen gibt `_bildEinspieler` gespeicherte Bilder wieder frei.
 - `openOsCanvasTab` und `osThumbClick` (in `docs/UNGENUTZT.md` als ohne Aufrufer geführt) lesen noch direkt aus der Map; vor einer Wiederverwendung auf `_hatBild`/`_bildHolen` umstellen.

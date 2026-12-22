@@ -19,7 +19,11 @@ function boot({ confirm = () => true } = {}) {
     indexedDB: idb, setTimeout, clearTimeout,
     confirm: (m) => { fragen.push(String(m)); return confirm(String(m)); },
     alert: () => {},
-    Blob: class { constructor(p) { teile.push(...p); } get size() { return teile.join('').length; } },
+    // Das Backup entsteht aus mehreren Blöcken (Blobs) – erst die fertige Datei (mit Typ) landet in "teile"
+    Blob: class {
+      constructor(p, opt) { this.text = p.map((x) => (typeof x === 'string' ? x : x.text)).join(''); if (opt) teile.push(this.text); }
+      get size() { return this.text.length; }
+    },
     URL: { createObjectURL: () => 'blob:test', revokeObjectURL() {} },
   });
   ctx.document.getElementById = (id) => (els[id] ||= makeElementStub());

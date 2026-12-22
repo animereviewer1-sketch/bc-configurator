@@ -100,7 +100,8 @@ async function idbGetStreng(key) {
 }
 
 // Alle Schlüssel des Haupt-Speichers (kv) – ohne die Werte zu lesen (schnell, kaum Speicher)
-async function idbKvSchluessel() {
+// streng = true: ein Lesefehler wirft, statt wie "keine Schlüssel" auszusehen (Gesamt-Backup)
+async function idbKvSchluessel(streng) {
   try {
     const db = await _idbOpen();
     return await new Promise((resolve, reject) => {
@@ -108,7 +109,7 @@ async function idbKvSchluessel() {
       req.onsuccess = () => resolve((req.result || []).map(String));
       req.onerror   = e => reject(e.target.error);
     });
-  } catch (err) { console.warn('[IDB] kvSchluessel:', err); return []; }
+  } catch (err) { console.warn('[IDB] kvSchluessel:', err); if (streng) throw err; return []; }
 }
 
 // Alle Schlüssel und Werte des Haupt-Speichers (kv) – für das Gesamt-Backup. Liest nur.

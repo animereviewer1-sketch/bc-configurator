@@ -10427,8 +10427,9 @@ function itemsExportCatalog() {
    length". Massgeblich ist die tatsaechliche Groesse, nicht die Anzahl der
    Schluessel: ein Objekt mit drei Schluesseln kann 700 MB Bilddaten
    enthalten. Das Ergebnis ist normales JSON. */
-function _jsonParts(value, parts) {
+function _jsonParts(value, parts, tiefe) {
   parts = parts || [];
+  tiefe = tiefe || 0;
   const MAX   = 32 * 1024 * 1024;   // Obergrenze je Teilstueck
   const VIELE = 64;                 // ab so vielen Eintraegen gar nicht erst am Stueck
 
@@ -10439,7 +10440,9 @@ function _jsonParts(value, parts) {
 
   const gross = Array.isArray(value) ? value.length > VIELE
                                      : Object.keys(value).length > VIELE;
-  if (!gross) {
+  // FIX: die Abkürzung "am Stück" erst ab Tiefe 2. Die oberen Ebenen (Datei, Sammlungen) haben oft nur wenige Schlüssel, stecken aber
+  // den ganzen Bestand in sich – der Versuch baute vorab einen Riesen-Text im Arbeitsspeicher.
+  if (!gross && tiefe >= 2) {
     let s = null;
     try { s = JSON.stringify(value); } catch (e) { s = null; }
     if (typeof s === 'string' && s.length <= MAX) { parts.push(s); return parts; }
@@ -10449,7 +10452,7 @@ function _jsonParts(value, parts) {
     parts.push('[');
     for (let i = 0; i < value.length; i++) {
       if (i) parts.push(',');
-      _jsonParts(value[i], parts);
+      _jsonParts(value[i], parts, tiefe + 1);
     }
     parts.push(']');
     return parts;
@@ -10463,10 +10466,75 @@ function _jsonParts(value, parts) {
     if (!first) parts.push(',');
     first = false;
     parts.push(JSON.stringify(k) + ':');
-    _jsonParts(v, parts);
+    _jsonParts(v, parts, tiefe + 1);
   }
   parts.push('}');
   return parts;
+}
+
+/* ── Sicherung stückweise schreiben ───────────────────────────────────────
+   Die Datei bleibt ein ganz normales JSON, entsteht aber in Blöcken: je ~8 MB Text werden sofort zu einem Blob (den der Browser
+   selbst verwaltet, notfalls auf der Platte), danach sind die Zeichenketten wieder frei. Am Ende ergeben alle Blöcke EINE Datei.
+   Große Bestände (Bilder, Datenbank-Schlüssel, Spiel-Scans) werden erst beim Schreiben Häppchen für Häppchen gelesen. */
+let BACKUP_BLOCK_ZEICHEN = 8 * 1024 * 1024;
+let BACKUP_BILD_HAEPPCHEN = 50;
+
+function _backupSchreiber() {
+  const bloecke = [];
+  let teile = [], laenge = 0;
+  const leeren = () => { if (teile.length) { bloecke.push(new Blob(teile)); teile = []; laenge = 0; } };
+  return {
+    schreib(s) { teile.push(s); laenge += s.length; if (laenge >= BACKUP_BLOCK_ZEICHEN) leeren(); },
+    fertig() { leeren(); return new Blob(bloecke, { type: 'application/json' }); },
+  };
+}
+
+// Ein Objekt, dessen Einträge erst beim Schreiben geholt werden: lauf(eintrag) ruft eintrag(schluessel, wert) je Eintrag auf
+class _BackupStrom { constructor(lauf) { this.lauf = lauf; } }
+
+async function _jsonStrom(wert, aus, tiefe) {
+  tiefe = tiefe || 0;
+  const schreibWert = (v, t) => { for (const p of _jsonParts(v, [], t)) aus.schreib(p); };
+  if (wert instanceof _BackupStrom) {
+    let n = 0;
+    aus.schreib('{');
+    await wert.lauf((k, v) => { aus.schreib((n++ ? ',' : '') + JSON.stringify(k) + ':'); schreibWert(v, 2); });
+    aus.schreib('}');
+    return;
+  }
+  if (tiefe >= 2 || wert === null || typeof wert !== 'object' || typeof wert.toJSON === 'function') { schreibWert(wert, tiefe); return; }
+  const liste = Array.isArray(wert);
+  let n = 0;
+  aus.schreib(liste ? '[' : '{');
+  for (const k of liste ? wert.keys() : Object.keys(wert)) {
+    if (!liste && wert[k] === undefined) continue;
+    aus.schreib((n++ ? ',' : '') + (liste ? '' : JSON.stringify(k) + ':'));
+    await _jsonStrom(wert[k], aus, tiefe + 1);
+  }
+  aus.schreib(liste ? ']' : '}');
+}
+
+// Alle Bilder einer Art, häppchenweise: was im Speicher liegt, von dort, der Rest aus der Datenbank (und danach gleich wieder frei).
+// fehlt.n zählt, was sich nicht lesen ließ.
+function _backupBilderStrom(kind, fehlt) {
+  return new _BackupStrom(async (eintrag) => {
+    const map = _bildMap(kind), schatten = _screenshotShadow[kind];
+    const inDb = await idbScreenshotKeysOf(kind);
+    if (!inDb) fehlt.n++;
+    // Im Schatten, aber nicht mehr in der Map = gelöscht und noch nicht gespeichert → gehört nicht in die Sicherung
+    const keys = [...new Set([...(inDb || []), ...Object.keys(map)])].filter(k => _hat(map, k) || !schatten.has(k));
+    for (let i = 0; i < keys.length; i += BACKUP_BILD_HAEPPCHEN) {
+      const teil = keys.slice(i, i + BACKUP_BILD_HAEPPCHEN);
+      const ausDb = await idbScreenshotGetMany(kind, teil.filter(k => !_hat(map, k)));
+      for (const k of teil) {
+        const bild = _hat(map, k) ? map[k] : ausDb[k];
+        if (bild === undefined) fehlt.n++; else eintrag(k, bild);
+      }
+      showStatus('⏳ Backup: Bilder ' + (kind === 'profile' ? 'Profile' : kind === 'lscg' ? 'LSCG' : 'Wheel') + ' '
+        + Math.min(i + BACKUP_BILD_HAEPPCHEN, keys.length) + ' / ' + keys.length + '…', 'info');
+      await _idbLuft();
+    }
+  });
 }
 
 /* ── Verlustfreies Zusammenfuehren ────────────────────────────────────────
@@ -10762,10 +10830,12 @@ async function _backupExtrasImport(extras) {
   if (!extras || typeof extras !== 'object') return 0;
   let geaendert = 0;
   const skip = (k) => BACKUP_EXTRAS_NICHT_EINSPIELEN.includes(k);
-  const vorhanden = await idbKvAlle();
   for (const [k, v] of Object.entries(extras.idb || {})) {
     if (skip(k) || BACKUP_EXTRAS_AUSSER.idb.includes(k)) continue;
-    const r = _ergaenzen(vorhanden[k], v);
+    // Nur die Schlüssel aus der Datei lesen, einzeln. Lesefehler: auslassen – sonst sähe Vorhandenes wie "fehlt" aus und würde ersetzt
+    let vorhanden;
+    try { vorhanden = await idbGetStreng(k); } catch (e) { console.warn('[Backup] Lesen:', k, e); continue; }
+    const r = _ergaenzen(vorhanden, v);
     if (r.geaendert && await idbSet(k, r.wert)) geaendert++;
   }
   for (const [k, v] of Object.entries(extras.ls || {})) {
@@ -10806,10 +10876,9 @@ async function _bilderFuerSicherung() {
 }
 
 async function exportAllData() {
-  let leihe = null;   // das geliehene Bild-Archiv – im finally zurückgeben (danach werden die Bilder wieder aus dem Speicher genommen)
   try {
-    leihe = await _bilderFuerSicherung();
-    if (!leihe) { showStatus('ℹ️ Backup abgebrochen', 'info'); return; }
+    showStatus('⏳ Backup wird erstellt…', 'info');
+    await _screenshotStoreReady();
     // Nichts Ausstehendes im Puffer lassen - der Export liest zwar aus dem
     // Arbeitsspeicher, aber danach soll die Datenbank denselben Stand haben.
     bcSpeichernJetzt();
@@ -10823,8 +10892,31 @@ async function exportAllData() {
       showStatus('⚠️ Keine Daten zum Exportieren', 'info');
       return;
     }
-    const extras     = await _backupExtras();
-    const spielScans = await _backupScans();
+    // Datenbank-Schlüssel und Spiel-Scans: hier nur die Namen, die Werte erst beim Schreiben, einer nach dem anderen
+    const fehlt = { n: 0 };
+    let kvKeys = [];
+    try { kvKeys = (await idbKvSchluessel(true)).filter(k => !BACKUP_EXTRAS_AUSSER.idb.includes(k)); }
+    catch (e) { fehlt.n++; }
+    const scanIds = await idbSnapshotKeys();
+    const ls = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k != null && !BACKUP_EXTRAS_AUSSER.ls.includes(k)) ls[k] = localStorage.getItem(k);
+      }
+    } catch (e) { console.warn('[Backup] localStorage:', e); }
+    const extras = { idb: new _BackupStrom(async (eintrag) => {
+      for (const k of kvKeys) {
+        try { const v = await idbGetStreng(k); if (v !== null) eintrag(k, v); }
+        catch (e) { console.warn('[Backup] Datenbank-Schlüssel:', k, e); fehlt.n++; }
+      }
+    }), ls };
+    const spielScans = new _BackupStrom(async (eintrag) => {
+      for (const id of scanIds) {
+        const r = await idbSnapshotGet(id);
+        if (r) eintrag(String(r.id), r); else fehlt.n++;
+      }
+    });
     const payload = {
       _meta: {
         exportedAt: new Date().toISOString(),
@@ -10834,8 +10926,8 @@ async function exportAllData() {
           profiles:  profileCount,
           curseDB:   curseCount,
           lscgCache: Object.keys(CURSE_CACHE_LSCG).length,
-          extras:    Object.keys(extras.idb).length + Object.keys(extras.ls).length,
-          spielScans: Object.keys(spielScans).length,
+          extras:    kvKeys.length + Object.keys(ls).length,
+          spielScans: scanIds.length,
         }
       },
       profiles:         PROFILES,
@@ -10848,15 +10940,15 @@ async function exportAllData() {
       // v2: LSCG-Outfit-DB, Wheel-DB, Screenshots, Favoriten, Standard-Outfit
       lscgDB:             LSCG_DB,
       lscgSlots:          _lscgSlots,
-      lscgScreenshots:    LSCG_SCREENSHOTS,
-      profileScreenshots: PROFILE_SCREENSHOTS,
+      lscgScreenshots:    _backupBilderStrom('lscg', fehlt),
+      profileScreenshots: _backupBilderStrom('profile', fehlt),
       profileFavs:        [...PROFILE_FAVS],
       mbsWheel:           _mbsWheelData,
       mbsWheelFavs:       [..._mbsWheelFavs],
       mbsWheelOutfitFavs: [..._mbsWheelOutfitFavs],
       lscgOutfitFavs:     [..._osOutfitFavs],
-      mbsWheelShots:      _mbsWheelShots,
-      defaultOutfit:      CURSE_DEFAULT_OUTFIT_CODE ? { code: CURSE_DEFAULT_OUTFIT_CODE, date: CURSE_DEFAULT_OUTFIT_DATE } : null,
+      mbsWheelShots:      _backupBilderStrom('wheel', fehlt),
+      defaultOutfit:     CURSE_DEFAULT_OUTFIT_CODE ? { code: CURSE_DEFAULT_OUTFIT_CODE, date: CURSE_DEFAULT_OUTFIT_DATE } : null,
       // v3: Bot, Shop, Rang, Money – lagen vorher in keinem der beiden Backups.
       // Namen identisch zu bc-autobackup.js, damit bcBackupRekonstruieren()
       // eine Datei erzeugt, die importAllData() lesen kann.
@@ -10865,12 +10957,14 @@ async function exportAllData() {
       extras,
       spielScans,
     };
-    // Stueckweise serialisieren statt JSON.stringify(payload) am Stueck:
-    // Bei grossen Screenshot-Speichern sprengt ein einzelner String das
-    // V8-Limit (~512 MB) und wirft "Invalid string length". Der Blob nimmt
-    // beliebig viele Teilstrings entgegen und liegt nicht komplett im RAM.
-    const parts = _jsonParts(payload);
-    const blob  = new Blob(parts, { type: 'application/json' });
+    // Blockweise schreiben (siehe _backupSchreiber): nie liegt die ganze Datei als Text im Arbeitsspeicher
+    const aus = _backupSchreiber();
+    await _jsonStrom(payload, aus);
+    if (fehlt.n && !confirm('Nicht alle Bilder und Daten konnten gelesen werden (' + fehlt.n + ' fehlen) – die Sicherung wäre unvollständig.\n\nTrotzdem erstellen?')) {
+      showStatus('ℹ️ Backup abgebrochen', 'info');
+      return;
+    }
+    const blob = aus.fertig();
     const a    = document.createElement('a');
     a.href     = URL.createObjectURL(blob);
     a.download = 'BC_Backup_' + new Date().toISOString().slice(0, 10) + '.json';
@@ -10885,8 +10979,6 @@ async function exportAllData() {
   } catch(err) {
     showStatus('❌ Export fehlgeschlagen: ' + err.message, 'error');
     console.error('[exportAllData]', err);
-  } finally {
-    if (leihe) leihe.zurueck();
   }
 }
 
@@ -11187,12 +11279,24 @@ function _bildSammlungVonPfad(pfad) {
 function _bildEinspieler() {
   const neu = { lscg: 0, profile: 0, wheel: 0 };
   let offen = 0;
+  let frisch = [];   // [art, schlüssel] seit dem letzten Speichern
+  // Gespeicherte Bilder wieder aus dem Arbeitsspeicher nehmen (aus Map UND Schatten, sonst löschte das nächste Speichern sie aus
+  // der Datenbank). Nur solange niemand das ganze Archiv im Speicher braucht.
+  function freigeben() {
+    for (const [kind, k] of frisch) {
+      const ks = _bildKeys[kind], m = _bildMap(kind), schatten = _screenshotShadow[kind];
+      if (!ks || _bildVoll[kind] || _bildFest[kind] || _bildFertig[kind] || !_hat(m, k) || schatten.get(k) !== m[k]) continue;
+      delete m[k]; schatten.delete(k); ks.add(k);
+    }
+    frisch = [];
+  }
   async function flush() {
     offen = 0;
     for (const kind of ['lscg', 'profile', 'wheel']) {
       const ok = await _screenshotFlush(kind, _bildMap(kind));
       if (!ok) throw new Error('Bilder konnten nicht gespeichert werden (Browser-Speicher voll?) – Import abgebrochen, bisher Eingelesenes bleibt erhalten');
     }
+    freigeben();
   }
   return {
     neu,
@@ -11204,6 +11308,8 @@ function _bildEinspieler() {
       // nie ueberschreiben – auch ein Bild nicht, das nur noch nicht im Speicher liegt (steht in den Schluesseln)
       if (Object.prototype.hasOwnProperty.call(map, key) || _hatBild(kind, key)) return;
       map[key] = wert;
+      _bildGeloescht[kind].delete(key);   // wieder da: ein späteres Laden darf es nicht auslassen
+      frisch.push([kind, key]);
       neu[kind]++;
       offen += wert.length;
       if (offen > 48 * 1024 * 1024) await flush();                   // alle ~48 MB wegschreiben
